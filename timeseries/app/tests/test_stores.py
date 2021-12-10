@@ -1,7 +1,7 @@
 import pytest
 
-from ..stores import TimeRange, BandRange, get_dataset_manager
-from ..exceptions import TimeRangeContainmentError
+from app.stores import TimeRange, BandRange, get_dataset_manager
+from app.exceptions import TimeRangeContainmentError
 
 yearly_cat_ds_avail = TimeRange(gte='0007-01-01', lte='0020-01-01')
 monthly_cat_ds_avail = TimeRange(gte='0013-05-01', lte='0023-04-01')
