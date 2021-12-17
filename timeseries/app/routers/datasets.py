@@ -9,6 +9,7 @@ import math
 import pandas as pd
 import pyproj
 import rasterio
+import fiona
 
 from enum import Enum
 
