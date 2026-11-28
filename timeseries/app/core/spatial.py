@@ -10,7 +10,7 @@ from affine import Affine
 from pyproj import CRS, Transformer
 from rasterio.features import geometry_mask
 from rasterio.windows import Window
-from shapely.geometry import Point, box
+from shapely.geometry import GeometryCollection, MultiPolygon, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
@@ -24,6 +24,7 @@ class SpatialSelection(NamedTuple):
     shapes: list[BaseGeometry]  # in the dataset's CRS, clipped to the grid
     transform: Affine  # the grid's
     window: Window  # every cell the shapes' bounds reach
+    point_cells: list[tuple[int, int]]  # (row, column) in the full grid
 
     @property
     def window_cells(self) -> int:
@@ -54,13 +55,22 @@ def resolve_spatial_window(
     projected = shapely.transform(
         list(shapes), transformer.transform, interleaved=False
     )
-    clipped = [
-        part
-        for part in shapely.intersection(projected, grid)
-        if not part.is_empty and (isinstance(part, Point) or part.area > 0)
-    ]
+    clipped = []
+    for source, overlap in zip(shapes, shapely.intersection(projected, grid)):
+        if isinstance(source, Point):
+            if not overlap.is_empty:
+                clipped.append(overlap)
+        else:
+            parts = (
+                overlap.geoms if isinstance(overlap, GeometryCollection) else (overlap,)
+            )
+            clipped.extend(
+                part
+                for part in parts
+                if isinstance(part, (Polygon, MultiPolygon)) and part.area > 0
+            )
     if not clipped:
-        if all(isinstance(shape, Point) for shape in projected):
+        if all(isinstance(shape, Point) for shape in shapes):
             raise SelectedAreaOutOfBoundsError(
                 "The selected point is outside this dataset's region."
             )
@@ -76,8 +86,22 @@ def resolve_spatial_window(
     # cells on the grid, and at least one, for an area on the grid's outer edge.
     col_start, col_end = _on_grid(exact.col_off, exact.width, cols)
     row_start, row_end = _on_grid(exact.row_off, exact.height, rows)
+
+    # A point on an interior boundary belongs to the cell after it. Include
+    # that cell even when the boundary is already the exclusive window end.
+    inverse_transform = ~dataset_transform
+    point_cells = []
+    for shape in clipped:
+        if isinstance(shape, Point):
+            col, row = inverse_transform @ (shape.x, shape.y)
+            col = min(max(math.floor(col), 0), cols - 1)
+            row = min(max(math.floor(row), 0), rows - 1)
+            point_cells.append((row, col))
+            col_start, col_end = min(col_start, col), max(col_end, col + 1)
+            row_start, row_end = min(row_start, row), max(row_end, row + 1)
+
     window = Window(col_start, row_start, col_end - col_start, row_end - row_start)
-    return SpatialSelection(clipped, dataset_transform, window)
+    return SpatialSelection(clipped, dataset_transform, window, point_cells)
 
 
 def _on_grid(offset: float, length: float, size: int) -> tuple[int, int]:
@@ -94,11 +118,10 @@ def calculate_spatial_coverage(
     A point selects the cell it is in, or the edge cell for a point on the
     grid's east or south edge, which no cell's half-open extent holds.
     """
-    shapes, dataset_transform, window = selection
-    window_transform = rasterio.windows.transform(window, dataset_transform)
+    window = selection.window
+    window_transform = rasterio.windows.transform(window, selection.transform)
     out_shape = (int(window.height), int(window.width))
-    points = [shape for shape in shapes if isinstance(shape, Point)]
-    areas = [shape for shape in shapes if not isinstance(shape, Point)]
+    areas = [shape for shape in selection.shapes if not isinstance(shape, Point)]
 
     mask = np.zeros(out_shape, dtype=bool)
     if areas:
@@ -114,16 +137,12 @@ def calculate_spatial_coverage(
                 out_shape=out_shape,
                 all_touched=True,
             )
-    for point in points:
-        col, row = ~window_transform @ (point.x, point.y)
-        mask[
-            min(max(math.floor(row), 0), out_shape[0] - 1),
-            min(max(math.floor(col), 0), out_shape[1] - 1),
-        ] = True
+    for row, col in selection.point_cells:
+        mask[row - int(window.row_off), col - int(window.col_off)] = True
     n_cells = int(mask.sum())
 
     crs = CRS.from_string(dataset_crs)
-    union = unary_union(shapes)
+    union = unary_union(selection.shapes)
     if crs.is_geographic:
         area, _ = crs.get_geod().geometry_area_perimeter(union)
         total_area = abs(area)

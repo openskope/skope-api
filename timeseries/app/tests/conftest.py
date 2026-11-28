@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -47,6 +48,19 @@ def served_registry(tmp_path):
 
 # ---------------------------------------------------------------------------
 # Spatial fixtures
+
+
+@pytest.fixture
+def chaco_geometry():
+    return json.loads(
+        (Path(__file__).parent / "fixtures" / "chaco.geojson").read_text()
+    )
+
+
+@pytest.fixture
+def chaco_grid():
+    # 0.002-degree pixels cover all five parts and resolve the larger hole.
+    return (0.002, 0.0, -108.16, 0.0, -0.002, 36.1), (220, 250)
 
 
 @pytest.fixture

@@ -1,6 +1,8 @@
+import numpy as np
 import pytest
 from pyproj import Geod
-from shapely.geometry import Point, box
+from shapely import contains_xy
+from shapely.geometry import MultiPolygon, Point, box, shape
 
 from app.core.spatial import calculate_spatial_coverage, resolve_spatial_window
 from app.exceptions import SelectedAreaOutOfBoundsError
@@ -53,9 +55,9 @@ GRID = [1.0, 0.0, 0.0, 0.0, -1.0, 10.0]
 GRID_SHAPE = (10, 10)
 
 
-def _select(shapes):
+def _select(shapes, grid=GRID, grid_shape=GRID_SHAPE):
     """The window, mask, cell count and area extraction uses for `shapes`."""
-    selection = resolve_spatial_window(shapes, GRID, "EPSG:4326", GRID_SHAPE)
+    selection = resolve_spatial_window(shapes, grid, "EPSG:4326", grid_shape)
     mask, n_cells, area = calculate_spatial_coverage(selection, "EPSG:4326")
     return selection.window, mask, n_cells, area
 
@@ -67,6 +69,36 @@ def _geodesic_area(shape):
 
 def _offsets(window):
     return (window.col_off, window.row_off, window.width, window.height)
+
+
+@pytest.mark.parametrize(
+    "points, expected_window, expected_cells",
+    [
+        ([Point(0.5, 5.5), Point(2.0, 5.5)], (0, 4, 3, 1), {(4, 0), (4, 2)}),
+        ([Point(5.5, 9.5), Point(5.5, 8.0)], (5, 0, 1, 3), {(0, 5), (2, 5)}),
+    ],
+    ids=["column-boundary", "row-boundary"],
+)
+def test_points_select_the_same_cells_alone_and_together(
+    points, expected_window, expected_cells
+):
+    def selected_cells(window, mask):
+        return {
+            (window.row_off + row, window.col_off + col)
+            for row, col in np.argwhere(mask)
+        }
+
+    singles = set()
+    for point in points:
+        window, mask, _, _ = _select([point])
+        singles.update(selected_cells(window, mask))
+    window, mask, n_cells, area = _select(points)
+
+    assert _offsets(window) == expected_window
+    assert selected_cells(window, mask) == expected_cells
+    assert singles == expected_cells
+    assert n_cells == 2
+    assert area == 0
 
 
 def test_window_keeps_the_cells_on_the_grid():
@@ -128,6 +160,24 @@ def test_a_polygon_touching_only_the_edge_is_dropped():
     assert n_cells == 1
 
 
+@pytest.mark.parametrize("combine_parts", [False, True], ids=["separate", "multipart"])
+def test_polygon_contacts_leave_a_valid_selection_unchanged(combine_parts):
+    inside = box(0.2, 9.2, 0.8, 9.8)
+    corner = box(10.0, -1.0, 11.0, 0.0)
+    edge = box(10.0, 3.0, 11.0, 4.0)
+    shapes = (
+        [MultiPolygon([inside, corner, edge])] if combine_parts else [inside, corner]
+    )
+
+    expected_window, expected_mask, expected_count, expected_area = _select([inside])
+    window, mask, n_cells, area = _select(shapes)
+
+    assert window == expected_window
+    np.testing.assert_array_equal(mask, expected_mask)
+    assert n_cells == expected_count
+    assert area == expected_area
+
+
 def test_a_point_off_the_grid_is_dropped_beside_an_area_on_it():
     window, _, n_cells, _ = _select([Point(30.0, 30.0), box(0.2, 9.2, 0.8, 9.8)])
 
@@ -150,10 +200,17 @@ def test_points_far_apart_read_every_cell_between_them():
     [
         ([box(30.0, 30.0, 31.0, 31.0)], "selected area"),
         ([box(10.0, 0.0, 11.0, 10.0)], "selected area"),  # touches the edge only
+        ([box(10.0, -1.0, 11.0, 0.0)], "selected area"),  # touches a corner only
         ([Point(30.0, 30.0)], "selected point"),
         ([Point(10.0, 10.5)], "selected point"),
     ],
-    ids=["area-outside", "area-on-edge", "point-outside", "point-past-edge"],
+    ids=[
+        "area-outside",
+        "area-on-edge",
+        "area-on-corner",
+        "point-outside",
+        "point-past-edge",
+    ],
 )
 def test_an_area_with_nothing_on_the_grid_raises(shapes, message):
     with pytest.raises(SelectedAreaOutOfBoundsError, match=message):
@@ -183,3 +240,24 @@ def test_a_shape_selects_the_same_bare_or_in_a_feature(geometry):
     assert (wrapped_mask == mask).all()
     assert (wrapped_cells, wrapped_area) == (n_cells, area)
     assert n_cells > 0
+
+
+def test_chaco_mask_selects_part_interiors_and_excludes_holes(
+    chaco_geometry, chaco_grid
+):
+    transform, grid_shape = chaco_grid
+    (geometry,) = [shape(feature["geometry"]) for feature in chaco_geometry["features"]]
+    window, mask, n_cells, _ = _select([geometry], transform, grid_shape)
+
+    assert _offsets(window) == (4, 5, 239, 212)
+    selected = np.zeros(grid_shape, dtype=bool)
+    selected[window.toslices()] = mask
+    rows, cols = np.indices(grid_shape)
+    x = transform[2] + (cols + 0.5) * transform[0]
+    y = transform[5] + (rows + 0.5) * transform[4]
+    # Test the original geometry at cell centers independently of rasterization.
+    np.testing.assert_array_equal(selected, contains_xy(geometry, x, y))
+    assert not selected[44, 133]  # larger interior hole
+    assert not selected[63, 120]  # gap between parts
+    assert selected[214, 21] and selected[62, 238]  # separate parts
+    assert n_cells == 3395

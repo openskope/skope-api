@@ -70,3 +70,16 @@ def test_validate_window_size_accepts_a_point():
 def test_validate_window_size_limits_points_far_apart():
     with pytest.raises(ValueError, match="too large"):
         _check([Point(-114.5, 42.5), Point(-102.5, 31.5)], max_cells=10)
+
+
+def test_validate_window_size_counts_a_point_at_the_exclusive_window_end():
+    selection = resolve_spatial_window(
+        [Point(0.5, 5.5), Point(2.0, 5.5)],
+        [1.0, 0.0, 0.0, 0.0, -1.0, 10.0],
+        "EPSG:4326",
+        (10, 10),
+    )
+
+    validate_window_size(selection, 3)
+    with pytest.raises(ValueError, match="read window spans 3 cells"):
+        validate_window_size(selection, 2)

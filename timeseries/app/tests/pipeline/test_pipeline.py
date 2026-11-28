@@ -267,6 +267,7 @@ def _box(x0, y0, x1, y1):
     "area, message",
     [
         (_box(-100.0, 10.0, -99.0, 11.0), "outside this dataset's region"),
+        (_box(-118.0, 39.0, -117.0, 40.0), "outside this dataset's region"),
         (
             {
                 "type": "Polygon",
@@ -278,7 +279,7 @@ def _box(x0, y0, x1, y1):
             "not a valid polygon",
         ),
     ],
-    ids=["outside", "crosses-itself"],
+    ids=["outside", "touches-corner", "crosses-itself"],
 )
 def test_extract_refuses_an_area_it_cannot_read(pipeline_client, area, message):
     resp = pipeline_client.post(
@@ -289,6 +290,20 @@ def test_extract_refuses_an_area_it_cannot_read(pipeline_client, area, message):
 
     assert resp.status_code == 422
     assert message in resp.json()["detail"][0]["msg"]
+
+
+def test_extract_accepts_a_point_at_the_grid_corner(pipeline_client):
+    point = {"type": "Point", "coordinates": [-118.0, 40.0]}
+
+    job_id = _do_extract(
+        pipeline_client, "test_annual", "0001", "0005", selected_area=point
+    )
+    job = _get_status(pipeline_client, job_id)
+
+    assert job["status"] == "SUCCESS", job
+    assert job["result"]["n_cells"] == 1
+    assert job["result"]["area"] == 0
+    assert job["result"]["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
 
 
 def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client):
@@ -308,6 +323,38 @@ def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client):
         shapely_box(-119.6, 41.0, -118.0, 42.0)
     )
     assert result["area"] == pytest.approx(abs(overlap), rel=1e-9)
+
+
+def test_extract_original_chaco_feature_collection(
+    chaco_pipeline_client, chaco_geometry
+):
+    job_id = _do_extract(
+        chaco_pipeline_client,
+        "test_chaco",
+        "0001",
+        "0001",
+        selected_area=chaco_geometry,
+    )
+    job = _get_status(chaco_pipeline_client, job_id)
+
+    assert job["status"] == "SUCCESS", job
+    result = job["result"]
+    # A ray-crossing check of the source rings at each cell center gives
+    # 3,395 cells whose row-major indices sum to 24,505,009.
+    assert result["n_cells"] == 3_395
+    assert result["series"][0]["values"] == pytest.approx(
+        [24_505_009 / 3_395], rel=1e-12
+    )
+
+    geod = Geod(ellps="WGS84")
+    expected_area = 0.0
+    for feature in chaco_geometry["features"]:
+        for shell, *holes in feature["geometry"]["coordinates"]:
+            shell_area, _ = geod.polygon_area_perimeter(*zip(*shell))
+            hole_areas = [geod.polygon_area_perimeter(*zip(*ring))[0] for ring in holes]
+            expected_area += abs(shell_area) - sum(map(abs, hole_areas))
+    # Allow floating-point accumulation differences between the ring sums.
+    assert result["area"] == pytest.approx(expected_area, rel=1e-9)
 
 
 # ---------------------------------------------------------------------------
