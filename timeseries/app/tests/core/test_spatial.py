@@ -2,12 +2,14 @@ import numpy as np
 import pytest
 from pyproj import Geod
 from shapely import contains_xy
-from shapely.geometry import MultiPolygon, Point, box, shape
+from shapely.geometry import MultiPolygon, Point, box, mapping, shape
 
 from app.core.spatial import calculate_spatial_coverage, resolve_spatial_window
 from app.exceptions import SelectedAreaOutOfBoundsError
 from app.schemas.geometry import (
     SkopeFeatureModel,
+    SkopeFeatureCollectionModel,
+    SkopeMultiPolygonModel,
     SkopePointModel,
     SkopePolygonModel,
 )
@@ -117,6 +119,42 @@ def test_coverage_counts_only_the_overlap():
 
     assert n_cells == 10 and mask.sum() == 10
     assert area == pytest.approx(_geodesic_area(box(5.0, 2.0, 10.0, 4.0)), rel=1e-9)
+
+
+def test_disconnected_polygons_keep_their_cells_in_both_request_formats():
+    tiny = box(0.9, 9.1, 1.1, 9.2)  # touches two cells without covering a center
+    large = box(5.0, 4.0, 6.0, 5.0)
+    features = SkopeFeatureCollectionModel(
+        type="FeatureCollection",
+        features=[
+            {"type": "Feature", "geometry": mapping(part), "properties": {}}
+            for part in (tiny, large)
+        ],
+    )
+    multipart = SkopeMultiPolygonModel(**mapping(MultiPolygon([tiny, large])))
+    expected_mask = np.zeros((6, 6), dtype=bool)
+    expected_mask[0, :2] = True
+    expected_mask[5, 5] = True
+    expected_area = _geodesic_area(tiny) + _geodesic_area(large)
+
+    for geometry in (features, multipart):
+        window, mask, n_cells, area = _select(geometry.shapes)
+
+        assert _offsets(window) == (0, 0, 6, 6)
+        np.testing.assert_array_equal(mask, expected_mask)
+        assert n_cells == 3
+        assert area == pytest.approx(expected_area, rel=1e-9)
+
+
+def test_joined_polygons_use_cell_centers_as_one_component():
+    extension = box(0.9, 9.1, 1.1, 9.2)
+    centered = box(1.0, 9.0, 2.0, 10.0)
+
+    window, mask, n_cells, _ = _select([extension, centered])
+
+    assert _offsets(window) == (0, 0, 2, 1)
+    np.testing.assert_array_equal(mask, [[False, True]])
+    assert n_cells == 1
 
 
 @pytest.mark.parametrize(

@@ -117,36 +117,55 @@ def calculate_spatial_coverage(
 
     A point selects the cell it is in, or the edge cell for a point on the
     grid's east or south edge, which no cell's half-open extent holds.
+    Each disconnected polygon selects its cell centers, or the cells it
+    touches if it contains no centers.
     """
     window = selection.window
-    window_transform = rasterio.windows.transform(window, selection.transform)
     out_shape = (int(window.height), int(window.width))
-    areas = [shape for shape in selection.shapes if not isinstance(shape, Point)]
+    polygons = unary_union(
+        [shape for shape in selection.shapes if not isinstance(shape, Point)]
+    )
 
     mask = np.zeros(out_shape, dtype=bool)
-    if areas:
-        mask = geometry_mask(
-            areas, transform=window_transform, invert=True, out_shape=out_shape
+    for polygon in shapely.get_parts(polygons):
+        exact = rasterio.windows.from_bounds(
+            *polygon.bounds, transform=selection.transform
         )
-        if not mask.any():
-            # A sub-pixel polygon covers no cell center: take the cells it touches.
-            mask = geometry_mask(
-                areas,
-                transform=window_transform,
+        col_start, col_end = _on_grid(
+            exact.col_off - window.col_off, exact.width, out_shape[1]
+        )
+        row_start, row_end = _on_grid(
+            exact.row_off - window.row_off, exact.height, out_shape[0]
+        )
+        component = mask[row_start:row_end, col_start:col_end]
+        component_window = Window(
+            window.col_off + col_start,
+            window.row_off + row_start,
+            component.shape[1],
+            component.shape[0],
+        )
+        transform = rasterio.windows.transform(component_window, selection.transform)
+        covered = geometry_mask(
+            [polygon], transform=transform, invert=True, out_shape=component.shape
+        )
+        if not covered.any():
+            covered = geometry_mask(
+                [polygon],
+                transform=transform,
                 invert=True,
-                out_shape=out_shape,
+                out_shape=component.shape,
                 all_touched=True,
             )
+        component |= covered
     for row, col in selection.point_cells:
         mask[row - int(window.row_off), col - int(window.col_off)] = True
     n_cells = int(mask.sum())
 
     crs = CRS.from_string(dataset_crs)
-    union = unary_union(selection.shapes)
     if crs.is_geographic:
-        area, _ = crs.get_geod().geometry_area_perimeter(union)
+        area, _ = crs.get_geod().geometry_area_perimeter(polygons)
         total_area = abs(area)
     else:
-        total_area = float(union.area)
+        total_area = float(polygons.area)
 
     return mask, n_cells, total_area
