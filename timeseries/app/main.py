@@ -8,6 +8,7 @@ from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.status import HTTP_422_UNPROCESSABLE_CONTENT
 from contextlib import asynccontextmanager
 
@@ -94,6 +95,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SKOPE API Services", lifespan=lifespan)
+app.add_middleware(
+    RequestBodyLimitMiddleware, max_body_size=settings.max_request_body_size
+)
 app.add_middleware(RequestTimingMiddleware)
 
 if settings.is_production:

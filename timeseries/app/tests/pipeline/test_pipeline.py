@@ -7,10 +7,13 @@ Background tasks run synchronously inside Starlette's TestClient, so each
 client.post() returns only after the task has written its final status.
 """
 
+import json
+import math
 import time
 import uuid
 from dataclasses import replace
 
+import httpx
 import pytest
 from pyproj import Geod
 from shapely.geometry import box as shapely_box
@@ -23,6 +26,7 @@ from app.schemas.jobs import ExtractionJobRecord
 EXTRACT_URL = "/timeseries/extract"
 ANALYZE_URL = "/timeseries/analyze"
 STATUS_URL = "/timeseries/status"
+ONE_MIB = 1_048_576
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +123,95 @@ def test_extract_annual_full_range_succeeds(pipeline_client):
     assert job["status"] == "SUCCESS"
     assert "base_series" not in job
     assert len(job["result"]["series"][0]["values"]) == 5
+
+
+@pytest.mark.parametrize("offset, status", [(-1, 202), (0, 202), (1, 413)])
+def test_extract_limits_request_body_bytes(pipeline_client, offset, status):
+    payload = json.dumps(_extract_payload("test_annual", "0001", "0001")).encode()
+    response = pipeline_client.post(
+        EXTRACT_URL,
+        content=payload.ljust(ONE_MIB + offset),
+        headers={
+            "Content-Type": "application/json",
+            "Idempotency-Key": uuid.uuid4().hex,
+        },
+    )
+
+    assert response.status_code == status
+
+
+async def test_extract_rejects_oversized_content_length_before_reading(pipeline_client):
+    async def body():
+        pytest.fail("The declared size should be rejected before reading the body")
+        yield b""
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=pipeline_client.app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            EXTRACT_URL,
+            content=body(),
+            headers={
+                "Content-Length": str(ONE_MIB + 1),
+                "Content-Type": "application/json",
+                "Idempotency-Key": uuid.uuid4().hex,
+            },
+        )
+
+    assert response.status_code == 413
+
+
+@pytest.mark.parametrize("offset, status", [(-1, 202), (1, 413)])
+async def test_extract_limits_chunked_requests(pipeline_client, offset, status):
+    payload = json.dumps(_extract_payload("test_annual", "0001", "0001")).encode()
+
+    async def chunks():
+        first = ONE_MIB // 2
+        yield payload.ljust(first)
+        yield b" " * (ONE_MIB + offset - first)
+        if status == 413:
+            pytest.fail("The body should be rejected as soon as it exceeds the limit")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=pipeline_client.app), base_url="http://test"
+    ) as client:
+        request = client.build_request(
+            "POST",
+            EXTRACT_URL,
+            content=chunks(),
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": uuid.uuid4().hex,
+            },
+        )
+        assert "content-length" not in request.headers
+        assert request.headers["transfer-encoding"] == "chunked"
+        response = await client.send(request)
+
+    assert response.status_code == status
+
+
+def test_extract_accepts_a_polygon_at_the_coordinate_limit(pipeline_client):
+    # A closed 10,000-coordinate ring fits in the default request body budget.
+    ring = [
+        (
+            -121.5 + 0.1 * math.cos(i * math.tau / 9999),
+            43.5 + 0.1 * math.sin(i * math.tau / 9999),
+        )
+        for i in range(9999)
+    ]
+    ring.append(ring[0])
+    job_id = _do_extract(
+        pipeline_client,
+        "test_annual",
+        "0001",
+        "0001",
+        selected_area={"type": "Polygon", "coordinates": [ring]},
+    )
+
+    job = _get_status(pipeline_client, job_id)
+    assert job["status"] == "SUCCESS", job
+    assert job["result"]["n_cells"] == 1
 
 
 def test_status_keeps_null_statistics_and_lists_only_set_fields(pipeline_client):

@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     skope_build_id: str = "development"
     name: str = "SKOPE API Services (development)"
     max_processing_time: int = 20000  # in milliseconds
+    max_request_body_size: int = Field(default=1_048_576, ge=1)  # bytes
     # Deployment-wide extraction slots, coordinated by the job store.
     max_concurrent_jobs: int = Field(default=1, ge=1, le=32)
     analysis_processing_time: int = Field(default=20000, ge=1, le=60000)
