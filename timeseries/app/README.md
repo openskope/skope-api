@@ -400,13 +400,21 @@ window. A passing build alone does not patch the running services.
 
 1. **Review dependency updates.** Dependabot proposes API package, base image,
    and GitHub Actions updates weekly. Scientific libraries and the release
-   toolchain are grouped separately for review; API package updates change
-   `pyproject.toml` and `uv.lock` together; ingest lockfile updates are
+   toolchain are grouped separately for review. Ingest dependency updates are
    proposed monthly. Review and merge appropriate updates before selecting the
    candidate commit. Major upgrades and changes to scientific encoding or
    numerical behavior need their own review. Enable Dependabot alerts and
-   security updates in the repository settings as well; version-update PRs do
-   not replace vulnerability alerts.
+   security updates in the repository settings to track vulnerabilities
+   independently of version-update PRs.
+
+   The API declares dependency constraints and groups in `pyproject.toml`.
+   Commit `uv.lock` for the exact versions. The Docker build checks the lock
+   and exports a temporary requirements file for its selected group. Use the
+   uv version pinned in the API Dockerfile to refresh the lock. From
+   `timeseries/app`, run `uv lock --upgrade-package NAME` for a targeted update
+   or `uv lock --upgrade` to refresh all versions. Review the resolved changes,
+   then run `make test test-runtime` from the repo root. Update the exact Black
+   pin in both the API and ingest projects together.
 2. **Build the patched candidate.** Scheduled and manually dispatched workflow
    runs pull current bases and disable runtime layer reuse (`--pull
    --no-cache`). OS upgrades and package installation therefore run even when a
@@ -543,7 +551,7 @@ environment's containers and should not be part of a routine deployment.
 | Dataset or variable ordering, map view, default variable | No | Display files |
 | Which release an environment serves, or hiding a dataset | No | Pin file |
 | Anything in a release's data or metadata | Yes | The release side ([ingest README](../ingest/README.md#changing-things-later)) |
-| An API package or its version | No | `pyproject.toml` here, then `uv lock` in this folder; the image installs exactly what `uv.lock` records |
+| An API package or its version | No | [Dependency updates](#weekly-security-maintenance) |
 
 Replacing a release needs nothing done to the old one: pinning the new release
 is the whole change, and the old one stays where it is, unchanged, as the

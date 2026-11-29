@@ -11,6 +11,7 @@ updates:
       api-runtime:
         patterns: ['*']
         exclude-patterns:
+          - affine
           - rasterio
           - Shapely
           - shapely
@@ -23,7 +24,7 @@ updates:
           - ipython
         update-types: [minor, patch]
       scientific-libraries:
-        patterns: [rasterio, Shapely, shapely, pyproj, numpy, pandas]
+        patterns: [affine, rasterio, Shapely, shapely, pyproj, numpy, pandas]
         update-types: [minor, patch]
       test-tools:
         patterns: [pytest, pytest-asyncio, black, ipython]
