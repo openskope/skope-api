@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -462,6 +463,9 @@ def test():
         )
         host_pin = fixture / "host-pin.yml"
         host_pin.write_text(f"release_root: {fixture / 'releases'}\n")
+        redis_password = fixture / "redis-password"
+        redis_password.write_text(secrets.token_hex(32) + "\n")
+        redis_password.chmod(0o444)
         for environment in ("staging", "prod"):
             # Exercise the deployed HTTP probe and startup allowance, rather
             # than a separate TCP-only approximation of readiness.
@@ -471,26 +475,39 @@ def test():
                     f"SKOPE_RELEASE_ROOT={fixture / 'releases'}",
                     f"SKOPE_OPERATOR_UID={os.getuid()}",
                     f"SKOPE_OPERATOR_GID={os.getgid()}",
+                    f"SKOPE_REDIS_PASSWORD_FILE={redis_password}",
                     "docker",
                     "compose",
                     "-f",
                     "deploy/compose/base.yml",
                     "-f",
                     f"deploy/compose/{environment}.yml",
+                    "-f",
+                    "deploy/compose/redis-auth.yml",
                     "config",
                     "--format",
                     "json",
                     capture=True,
                 )
             )
+            deployed_server = deployed["services"]["server"]
+            deployed_redis = deployed["services"]["redis"]
+            deployed_titiler = deployed["services"]["titiler"]
+            assert set(deployed_redis["networks"]) == {"redis_net"}
+            assert "redis_net" in deployed_server["networks"]
+            assert "redis_net" not in deployed_titiler["networks"]
+            assert deployed["networks"]["redis_net"]["internal"]
+            assert not deployed_redis.get("ports")
             compose_path = fixture / f"{environment}.json"
             config = {
                 "services": {
                     "server": {
                         "image": images[environment],
-                        "healthcheck": deployed["services"]["server"]["healthcheck"],
+                        "healthcheck": deployed_server["healthcheck"],
+                        "networks": deployed_server["networks"],
+                        "secrets": deployed_server["secrets"],
                         "environment": {
-                            "REDIS_URL": "redis://redis:6379",
+                            **deployed_server["environment"],
                             "SENTRY_DSN": "",
                             "RELEASE_PIN_PATH": "/fixtures/pin.json",
                             "DISPLAY_PREFERENCES_PATH": "/fixtures/preferences.json",
@@ -507,17 +524,15 @@ def test():
                     "titiler": {
                         "image": images["titiler"],
                         "volumes": [f"{fixture / 'releases'}:/releases:ro"],
-                        "healthcheck": deployed["services"]["titiler"]["healthcheck"],
+                        "healthcheck": deployed_titiler["healthcheck"],
+                        "networks": deployed_titiler["networks"],
                     },
                     "redis": {
                         "image": images["redis"],
-                        "command": ["redis-server", "--save", "", "--appendonly", "no"],
-                        "healthcheck": {
-                            "test": ["CMD", "redis-cli", "ping"],
-                            "interval": "1s",
-                            "timeout": "3s",
-                            "retries": 30,
-                        },
+                        "command": deployed_redis["command"],
+                        "healthcheck": deployed_redis["healthcheck"],
+                        "networks": deployed_redis["networks"],
+                        "secrets": deployed_redis["secrets"],
                     },
                     "check": {
                         "image": images["dev"],
@@ -527,10 +542,14 @@ def test():
                         ],
                         "command": ["python", "/smoke.py", "check"],
                         "profiles": ["test"],
+                        "networks": ["internal_geospatial_net"],
                     },
                 },
-                # No external access, host ports, credentials or real datasets.
-                "networks": {"default": {"internal": True}},
+                # Keep the synthetic stack isolated from external traffic.
+                "networks": {
+                    name: {"internal": True} for name in deployed["networks"]
+                },
+                "secrets": deployed["secrets"],
             }
             write_json(compose_path, config)
             compose = [
@@ -542,6 +561,8 @@ def test():
                 compose_path,
             ]
             try:
+                compose_override = f"COMPOSE={shlex.join(str(arg) for arg in compose)}"
+                run("make", "check-redis-secret", compose_override)
                 # Use the shared deploy recipe with synthetic releases and
                 # already-built images. The dev preparation path needs no CI
                 # bundle or clean checkout; this fixture has nothing to build.
@@ -553,7 +574,7 @@ def test():
                     run(
                         "make",
                         "deploy-dev",
-                        f"COMPOSE={shlex.join(str(arg) for arg in compose)}",
+                        compose_override,
                         f"PIN_FILE={host_pin}",
                         f"DEPLOY_LOG={deploy_log}",
                         "DEPLOY_IMAGES=",
@@ -567,6 +588,18 @@ def test():
                     }, entry
                     assert entry["releases"][0]["verification"] == mode, entry
                     assert entry["releases"][0]["result"] == "passed", entry
+                redis_exec = [*compose, "exec", "-T", "redis"]
+                denied = run(*redis_exec, "redis-cli", "--raw", "ping", capture=True)
+                assert denied.startswith("NOAUTH "), denied
+                denied = run(
+                    *redis_exec,
+                    "sh",
+                    "-ec",
+                    'REDISCLI_AUTH="$(cat /run/secrets/redis_password)" '
+                    "redis-cli --user skope --raw GET unrelated-key",
+                    capture=True,
+                )
+                assert denied.startswith("NOPERM "), denied
                 run(*compose, "--profile", "test", "run", "--rm", "--no-deps", "check")
             except subprocess.CalledProcessError:
                 run(*compose, "logs", "--no-color")

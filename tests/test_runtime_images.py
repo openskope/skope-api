@@ -620,7 +620,11 @@ elif name == "git" and sys.argv[1:3] == ["rev-parse", "HEAD"]:
     print("a" * 40)
 elif name == "gh":
     sys.exit("GitHub is unavailable")
-elif name == "docker" and os.environ.get("DEPLOY_TEST_FAIL") in sys.argv[1:]:
+elif name == "docker" and (
+    os.environ.get("DEPLOY_TEST_FAIL") in sys.argv[1:] or
+    (os.environ.get("DEPLOY_TEST_FAIL") == "read_redis_password" and
+     any("read_redis_password" in arg for arg in sys.argv[1:]))
+):
     sys.exit(1)
 """
         for name in ("git", "docker", "gh"):
@@ -682,6 +686,7 @@ elif name == "docker" and os.environ.get("DEPLOY_TEST_FAIL") in sys.argv[1:]:
                 docker = [command for command in commands if command[0] == "docker"]
                 build = next(command for command in docker if "build" in command)
                 self.assertIn(f"deploy/compose/{environment}.yml", build)
+                self.assertIn("deploy/compose/redis-auth.yml", build)
                 self.assertNotIn("--pull", build)
                 verify = next(
                     i
@@ -689,6 +694,13 @@ elif name == "docker" and os.environ.get("DEPLOY_TEST_FAIL") in sys.argv[1:]:
                     if "app.registry.verify" in command
                 )
                 up = next(i for i, command in enumerate(docker) if "up" in command)
+                secret = next(
+                    i
+                    for i, command in enumerate(docker)
+                    if any("read_redis_password" in arg for arg in command)
+                )
+                self.assertLess(secret, verify)
+                self.assertNotIn("--user", docker[secret])
                 self.assertLess(verify, up)
                 self.assertIn("--metadata-only", docker[verify])
                 self.assertIn("--no-build", docker[up])
@@ -746,7 +758,7 @@ elif name == "docker" and os.environ.get("DEPLOY_TEST_FAIL") in sys.argv[1:]:
         self.assertFalse(any(command[0] == "docker" for command in commands))
 
     def test_failed_local_build_or_release_verification_never_replaces_services(self):
-        for failure in ("build", "app.registry.verify"):
+        for failure in ("build", "read_redis_password", "app.registry.verify"):
             with self.subTest(failure=failure):
                 self.commands.unlink(missing_ok=True)
                 self.environment["DEPLOY_TEST_FAIL"] = failure

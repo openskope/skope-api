@@ -19,6 +19,7 @@ COMPOSE = docker compose --project-name $(COMPOSE_PROJECT_NAME) \
 	--project-directory . \
 	-f deploy/compose/base.yml \
 	-f deploy/compose/$(ENVIRONMENT).yml \
+	$(if $(filter staging prod,$(ENVIRONMENT)),-f deploy/compose/redis-auth.yml) \
 	$(if $(DEPLOY_IMAGES),-f "$(abspath $(DEPLOY_IMAGES))")
 # PIN-001: the API and TiTiler mount the release root the environment's pin
 # names, resolved to its physical path (release spec TXN-011).
@@ -32,7 +33,7 @@ TEST_COMPOSE = SKOPE_RELEASE_ROOT=$(CURDIR)/timeseries/app/tests/registry/data \
 	-f deploy/compose/base.yml \
 	-f deploy/compose/dev.yml
 
-.PHONY: help check-environment check-verification-mode check-deploy-source check-release-pin verify-releases prepare prepare-release prepare-deploy config build deploy \
+.PHONY: help check-environment check-verification-mode check-deploy-source check-release-pin check-redis-secret verify-releases prepare prepare-release prepare-deploy config build deploy \
 	deploy-dev deploy-staging deploy-production down restart logs ps release release-fetch release-pin \
 	test test-api test-ingest test-runtime scan-runtime-images export-runtime-images maintenance-candidate
 
@@ -103,7 +104,12 @@ prepare-deploy: prepare check-deploy-source
 		echo 'set DEPLOY_IMAGES to a tested bundle selection or LOCAL_BUILD=1 to build here (see timeseries/app/README.md)' >&2; exit 2; \
 	fi
 
+check-redis-secret:
+	$(COMPOSE) run --rm --no-deps --pull never server python -c \
+		'from app.config import get_settings; from app.store.jobs import read_redis_password; read_redis_password(get_settings().redis_password_file)'
+
 deploy: check-verification-mode check-release-pin prepare-deploy ##- Deploy tested images, check release metadata (FULL_VERIFICATION=1 to hash all files), wait for health, and log the deploy
+	$(if $(filter staging prod,$(ENVIRONMENT)),$(MAKE) check-redis-secret)
 	@mkdir -p "$(DEPLOY_LOG_DIR)"
 	$(DEPLOY_RUN) python -m app.registry.verify $(if $(filter 1,$(FULL_VERIFICATION)),,--metadata-only) --record $(DEPLOY_PENDING)
 	$(COMPOSE) up -d --no-build --pull never --remove-orphans --wait --wait-timeout 180

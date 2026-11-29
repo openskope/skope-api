@@ -1,5 +1,6 @@
 from functools import lru_cache
 from logging.config import dictConfig
+from pathlib import Path
 from pydantic import Field
 from pydantic_settings import (
     BaseSettings,
@@ -34,6 +35,7 @@ class Settings(BaseSettings):
     max_geometry_shapes: int = Field(default=100, ge=1, le=1_000)
     max_geometry_coordinates: int = Field(default=10_000, ge=4, le=1_000_000)
     redis_url: str | None = None
+    redis_password_file: Path | None = None
     sentry_dsn: str = ""
     tile_server_url: str
     # The pin file and where the pin's release_root is mounted (PIN-001).

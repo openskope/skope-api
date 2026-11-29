@@ -5,6 +5,7 @@ import time
 import math
 import fcntl
 import re
+from pathlib import Path
 from typing import Callable, TypeVar
 
 import anyio
@@ -154,10 +155,24 @@ class FileSystemJobStore(JobStore):
 _JOB_TTL_SECONDS = 86400  # 24 hours — matches cleanup_stale_jobs default
 
 
+def read_redis_password(password_file: Path | None) -> str:
+    if password_file is None:
+        raise ValueError("Redis password secret path is missing")
+    with password_file.open(encoding="utf-8", newline="") as secret:
+        password = secret.read().rstrip("\n")
+    if not password or "\0" in password:
+        raise ValueError("Redis password secret is empty or contains a null byte")
+    return password
+
+
 class RedisJobStore(JobStore):
-    def __init__(self, redis_url: str):
+    def __init__(self, redis_url: str, *, password_file: Path | None = None):
         self._client = redis_lib.Redis.from_url(
-            redis_url, decode_responses=True, socket_connect_timeout=3, socket_timeout=3
+            redis_url,
+            password=read_redis_password(password_file) if password_file else None,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=3,
         )
 
     async def update_job(self, job_id: str, status_data: dict) -> None:
@@ -261,9 +276,11 @@ class RedisJobStore(JobStore):
         await self._client.aclose()
 
 
-def create_job_store(redis_url: str | None) -> JobStore:
+def create_job_store(
+    redis_url: str | None, *, password_file: Path | None = None
+) -> JobStore:
     if redis_url:
-        return RedisJobStore(redis_url)
+        return RedisJobStore(redis_url, password_file=password_file)
     return FileSystemJobStore()
 
 

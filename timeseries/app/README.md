@@ -182,9 +182,11 @@ The API serves temporal datasets only; it refuses a pinned static raster
    entries for any new dataset or variable ([Serving releases](#serving-releases)).
    Every pinned release must be present under the pin's `release_root` on the
    host and readable by every user.
-4. Coordinate around active extraction jobs. Redis retains job state for 24
-   hours, but an API worker restart abandons work executing in that worker.
-   Clients must resubmit jobs that remain nonterminal across a deployment.
+4. Coordinate around active extraction jobs. An API worker restart abandons
+   work executing in that worker. Recreating Redis, including when first
+   enabling ACL authentication or rotating its password, discards job state
+   and results. Clients must resubmit jobs that remain nonterminal or whose
+   records are gone after deployment.
 5. Render the selected Compose configuration before changing services:
 
    ```bash
@@ -195,6 +197,43 @@ The API serves temporal datasets only; it refuses a pinned static raster
 
    Only the command for the environment being deployed is required. Render all
    three when changing shared Compose or deployment files.
+
+### Redis credentials for staging and production
+
+Before deploying, provision a different Redis password on each application
+host. Compose expects a file at `/etc/skope-api/redis-password`. To create it
+on a host with a local Docker daemon:
+
+```bash
+sudo install -d -m 0700 /etc/skope-api
+sudo sh -ec '
+    set -C
+    umask 077
+    openssl rand -hex 32 > /etc/skope-api/redis-password
+    chmod 0444 /etc/skope-api/redis-password
+'
+```
+
+The directory restricts host access, and the file permissions let the
+unprivileged API user read the file when Docker mounts it. The creation
+command refuses to overwrite an existing password. To use another location,
+export `SKOPE_REDIS_PASSWORD_FILE` with an absolute path outside the checkout.
+Use Docker Compose 2.24.4 or later for the network override. Local development
+and `make test` use the existing password-free configuration.
+
+The deploy target checks that the new API image can read a valid password as
+its runtime user before replacing any service.
+
+For the initial rollout and for password rotation, pause
+`POST /timeseries/extract` at ingress and verify it returns a temporary 503.
+Keep the status endpoint available while waiting for all unexpired
+reservations in Redis's `extraction:admission` record to finish. Keep
+submissions paused through deployment, then resume them and run a small
+extraction to verify the rollout.
+
+For rotation, stop the selected environment after jobs finish with
+`make down ENVIRONMENT=staging` or `make down ENVIRONMENT=prod`, replace the
+file, and deploy again. Both containers load their credentials at startup.
 
 ## Deploy
 
