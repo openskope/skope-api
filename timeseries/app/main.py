@@ -8,6 +8,7 @@ from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.status import HTTP_422_UNPROCESSABLE_CONTENT
 from contextlib import asynccontextmanager
 
@@ -25,7 +26,7 @@ from app.registry.compose import (
 from app.registry.display import DisplayFileError, check_display, load_display
 from app.registry.metadata import build_metadata
 from app.store.jobs import cleanup_stale_jobs, create_job_store
-from app.routers.v3 import api as v3_api
+from app.routers import api
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -94,6 +95,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SKOPE API Services", lifespan=lifespan)
+app.add_middleware(
+    RequestBodyLimitMiddleware, max_body_size=settings.max_request_body_size
+)
 app.add_middleware(RequestTimingMiddleware)
 
 if settings.is_production:
@@ -134,4 +138,4 @@ async def timeseries_error_handler(request: Request, exc: TimeseriesValidationEr
     )
 
 
-app.include_router(v3_api.router)
+app.include_router(api.router)

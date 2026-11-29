@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 import numpy as np
 import pytest
 
@@ -70,6 +72,24 @@ def job_store(tmp_path):
     return FileSystemJobStore(directory=str(store_dir))
 
 
+@contextmanager
+def _serve_releases(
+    monkeypatch, tmp_path, job_store, root, releases, preferences=DISPLAY
+):
+    pin = write_pin(tmp_path / "releases.yml", root, releases)
+    monkeypatch.setattr(app.main.settings, "release_pin_path", str(pin))
+    monkeypatch.setattr(app.main.settings, "release_root", str(root))
+    write_display(tmp_path, monkeypatch, preferences)
+
+    fastapi_app.dependency_overrides[get_job_store] = lambda: job_store
+
+    try:
+        with TestClient(fastapi_app, raise_server_exceptions=True) as client:
+            yield client
+    finally:
+        fastapi_app.dependency_overrides.clear()
+
+
 @pytest.fixture
 def pipeline_client(monkeypatch, tmp_path, job_store):
     # Serve two synthetic releases through the real startup composition.
@@ -87,15 +107,25 @@ def pipeline_client(monkeypatch, tmp_path, job_store):
             transform=GRID,
         ),
     ]
-    pin = write_pin(tmp_path / "releases.yml", root, releases)
-    monkeypatch.setattr(app.main.settings, "release_pin_path", str(pin))
-    monkeypatch.setattr(app.main.settings, "release_root", str(root))
-    write_display(tmp_path, monkeypatch)
+    with _serve_releases(monkeypatch, tmp_path, job_store, root, releases) as client:
+        yield client
 
-    fastapi_app.dependency_overrides[get_job_store] = lambda: job_store
 
-    try:
-        with TestClient(fastapi_app, raise_server_exceptions=True) as client:
-            yield client
-    finally:
-        fastapi_app.dependency_overrides.clear()
+@pytest.fixture
+def chaco_pipeline_client(monkeypatch, tmp_path, job_store, chaco_grid):
+    transform, (rows, cols) = chaco_grid
+    # One band whose value is the cell's row-major index.
+    data = np.arange(rows * cols, dtype=np.float32).reshape(1, rows, cols)
+    root = tmp_path / "releases"
+    release = build_release(root, "test_chaco", {"ppt": data}, transform=transform)
+    preferences = """
+datasets:
+  test_chaco:
+    order: 10
+    variables:
+      ppt: {order: 10, palette: skope-precip, range: [0, 55000]}
+"""
+    with _serve_releases(
+        monkeypatch, tmp_path, job_store, root, [release], preferences
+    ) as client:
+        yield client

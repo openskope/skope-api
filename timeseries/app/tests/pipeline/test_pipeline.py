@@ -7,28 +7,32 @@ Background tasks run synchronously inside Starlette's TestClient, so each
 client.post() returns only after the task has written its final status.
 """
 
+import json
+import math
 import time
 import uuid
 from dataclasses import replace
 
+import httpx
 import pytest
+from pyproj import Geod
+from shapely.geometry import box as shapely_box
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
 from app.tests.pipeline.conftest import SINGLE_CELL_POLYGON
-from app.core.job_control import RecoverableJobs
 from app.schemas.jobs import ExtractionJobRecord
 
 EXTRACT_URL = "/timeseries/extract"
 ANALYZE_URL = "/timeseries/analyze"
 STATUS_URL = "/timeseries/status"
+ONE_MIB = 1_048_576
 
 
 # ---------------------------------------------------------------------------
 # Public surface
 
 
-@pytest.mark.integration
 def test_settings_endpoint_is_not_exposed(pipeline_client):
     response = pipeline_client.get("/settings")
 
@@ -46,7 +50,7 @@ def _capture_tile(monkeypatch):
         captured.update(kwargs)
         return Response(content=b"tile", media_type="image/png")
 
-    monkeypatch.setattr("app.routers.v3.api.stream_tile", fake_stream_tile)
+    monkeypatch.setattr("app.routers.api.stream_tile", fake_stream_tile)
     return captured
 
 
@@ -97,7 +101,6 @@ def _get_status(client, job_id: str) -> dict:
     return resp.json()
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize("query", ["", "?colormap=magma&rescale=0,1"])
 def test_tile_uses_the_display_palette_and_range(pipeline_client, monkeypatch, query):
     captured = _capture_tile(monkeypatch)
@@ -113,7 +116,6 @@ def test_tile_uses_the_display_palette_and_range(pipeline_client, monkeypatch, q
 # Extract pipeline — happy path
 
 
-@pytest.mark.integration
 def test_extract_annual_full_range_succeeds(pipeline_client):
     job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
     job = _get_status(pipeline_client, job_id)
@@ -123,7 +125,95 @@ def test_extract_annual_full_range_succeeds(pipeline_client):
     assert len(job["result"]["series"][0]["values"]) == 5
 
 
-@pytest.mark.integration
+@pytest.mark.parametrize("offset, status", [(-1, 202), (0, 202), (1, 413)])
+def test_extract_limits_request_body_bytes(pipeline_client, offset, status):
+    payload = json.dumps(_extract_payload("test_annual", "0001", "0001")).encode()
+    response = pipeline_client.post(
+        EXTRACT_URL,
+        content=payload.ljust(ONE_MIB + offset),
+        headers={
+            "Content-Type": "application/json",
+            "Idempotency-Key": uuid.uuid4().hex,
+        },
+    )
+
+    assert response.status_code == status
+
+
+async def test_extract_rejects_oversized_content_length_before_reading(pipeline_client):
+    async def body():
+        pytest.fail("The declared size should be rejected before reading the body")
+        yield b""
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=pipeline_client.app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            EXTRACT_URL,
+            content=body(),
+            headers={
+                "Content-Length": str(ONE_MIB + 1),
+                "Content-Type": "application/json",
+                "Idempotency-Key": uuid.uuid4().hex,
+            },
+        )
+
+    assert response.status_code == 413
+
+
+@pytest.mark.parametrize("offset, status", [(-1, 202), (1, 413)])
+async def test_extract_limits_chunked_requests(pipeline_client, offset, status):
+    payload = json.dumps(_extract_payload("test_annual", "0001", "0001")).encode()
+
+    async def chunks():
+        first = ONE_MIB // 2
+        yield payload.ljust(first)
+        yield b" " * (ONE_MIB + offset - first)
+        if status == 413:
+            pytest.fail("The body should be rejected as soon as it exceeds the limit")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=pipeline_client.app), base_url="http://test"
+    ) as client:
+        request = client.build_request(
+            "POST",
+            EXTRACT_URL,
+            content=chunks(),
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": uuid.uuid4().hex,
+            },
+        )
+        assert "content-length" not in request.headers
+        assert request.headers["transfer-encoding"] == "chunked"
+        response = await client.send(request)
+
+    assert response.status_code == status
+
+
+def test_extract_accepts_a_polygon_at_the_coordinate_limit(pipeline_client):
+    # A closed 10,000-coordinate ring fits in the default request body budget.
+    ring = [
+        (
+            -121.5 + 0.1 * math.cos(i * math.tau / 9999),
+            43.5 + 0.1 * math.sin(i * math.tau / 9999),
+        )
+        for i in range(9999)
+    ]
+    ring.append(ring[0])
+    job_id = _do_extract(
+        pipeline_client,
+        "test_annual",
+        "0001",
+        "0001",
+        selected_area={"type": "Polygon", "coordinates": [ring]},
+    )
+
+    job = _get_status(pipeline_client, job_id)
+    assert job["status"] == "SUCCESS", job
+    assert job["result"]["n_cells"] == 1
+
+
 def test_status_keeps_null_statistics_and_lists_only_set_fields(pipeline_client):
     # 0001 has no predecessors, so it has no moving z-score and no statistics.
     job_id = _do_extract(
@@ -139,7 +229,6 @@ def test_status_keeps_null_statistics_and_lists_only_set_fields(pipeline_client)
     assert job["result"]["summary_stats"][0]["stdev"] is None
 
 
-@pytest.mark.integration
 def test_extract_monthly_full_range_succeeds(pipeline_client):
     job_id = _do_extract(pipeline_client, "test_monthly", "0001-01", "0005-12")
     job = _get_status(pipeline_client, job_id)
@@ -149,7 +238,6 @@ def test_extract_monthly_full_range_succeeds(pipeline_client):
     assert len(job["result"]["series"][0]["values"]) == 60
 
 
-@pytest.mark.integration
 def test_extract_partial_range_returns_correct_slice(pipeline_client):
     # Request years 2–4 out of 5: expect 3 timesteps
     job_id = _do_extract(pipeline_client, "test_annual", "0002", "0004")
@@ -162,7 +250,6 @@ def test_extract_partial_range_returns_correct_slice(pipeline_client):
     assert len(series["values"]) == 3
 
 
-@pytest.mark.integration
 def test_extract_null_range_uses_dataset_period(pipeline_client):
     job_id = _do_extract(
         pipeline_client, "test_annual", "0001", "0005", time_range=None
@@ -176,7 +263,6 @@ def test_extract_null_range_uses_dataset_period(pipeline_client):
     }
 
 
-@pytest.mark.integration
 def test_extract_rejected_when_worker_is_at_capacity(pipeline_client, job_store):
     pipeline_client.portal.call(
         job_store.atomic_extraction,
@@ -194,7 +280,6 @@ def test_extract_rejected_when_worker_is_at_capacity(pipeline_client, job_store)
     assert response.headers["retry-after"] == "5"
 
 
-@pytest.mark.integration
 def test_extract_processing_deadline_is_enforced(pipeline_client):
     job_id = _do_extract(
         pipeline_client,
@@ -209,7 +294,6 @@ def test_extract_processing_deadline_is_enforced(pipeline_client):
     assert job["error"] == "Processing exceeded 0 ms."
 
 
-@pytest.mark.integration
 def test_extract_stops_reading_at_its_deadline(pipeline_client, monkeypatch, job_store):
     # One band per read, each taking longer than the deadline. The release's
     # 5 bands sit in 3 files read in parallel, so a stopped job reads at most
@@ -223,9 +307,7 @@ def test_extract_stops_reading_at_its_deadline(pipeline_client, monkeypatch, job
             time.sleep(0.3)
             reads.append(band)
 
-    monkeypatch.setattr(
-        "app.core.timeseries_processing.generate_band_chunks", slow_chunks
-    )
+    monkeypatch.setattr("app.core.zonal_stats.generate_band_chunks", slow_chunks)
 
     job_id = _do_extract(
         pipeline_client,
@@ -249,7 +331,6 @@ def test_extract_stops_reading_at_its_deadline(pipeline_client, monkeypatch, job
 # Extract pipeline — error cases
 
 
-@pytest.mark.integration
 def test_extract_unknown_dataset_returns_404(pipeline_client):
     resp = pipeline_client.post(
         EXTRACT_URL,
@@ -259,7 +340,6 @@ def test_extract_unknown_dataset_returns_404(pipeline_client):
     assert resp.status_code == 404
 
 
-@pytest.mark.integration
 def test_extract_unknown_variable_returns_404(pipeline_client):
     payload = _extract_payload("test_annual", "0001", "0005")
     payload["variable_id"] = "no-such-var"
@@ -269,11 +349,111 @@ def test_extract_unknown_variable_returns_404(pipeline_client):
     assert resp.status_code == 404
 
 
+def _box(x0, y0, x1, y1):
+    return {
+        "type": "Polygon",
+        "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
+    }
+
+
+@pytest.mark.parametrize(
+    "area, message",
+    [
+        (_box(-100.0, 10.0, -99.0, 11.0), "outside this dataset's region"),
+        (_box(-118.0, 39.0, -117.0, 40.0), "outside this dataset's region"),
+        (
+            {
+                "type": "Polygon",
+                "coordinates": [
+                    [[-122.5, 44.5], [-121.5, 43.5], [-121.5, 44.5], [-122.5, 43.5]]
+                    + [[-122.5, 44.5]]
+                ],
+            },
+            "not a valid polygon",
+        ),
+    ],
+    ids=["outside", "touches-corner", "crosses-itself"],
+)
+def test_extract_refuses_an_area_it_cannot_read(pipeline_client, area, message):
+    resp = pipeline_client.post(
+        EXTRACT_URL,
+        json=_extract_payload("test_annual", "0001", "0005", selected_area=area),
+        headers={"Idempotency-Key": uuid.uuid4().hex},
+    )
+
+    assert resp.status_code == 422
+    assert message in resp.json()["detail"][0]["msg"]
+
+
+def test_extract_accepts_a_point_at_the_grid_corner(pipeline_client):
+    point = {"type": "Point", "coordinates": [-118.0, 40.0]}
+
+    job_id = _do_extract(
+        pipeline_client, "test_annual", "0001", "0005", selected_area=point
+    )
+    job = _get_status(pipeline_client, job_id)
+
+    assert job["status"] == "SUCCESS", job
+    assert job["result"]["n_cells"] == 1
+    assert job["result"]["area"] == 0
+    assert job["result"]["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
+
+
+def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client):
+    # The grid ends at -118: the area's cells on it are columns 3 and 4 of row 3.
+    area = _box(-119.6, 41.0, -110.0, 42.0)
+
+    job_id = _do_extract(
+        pipeline_client, "test_annual", "0001", "0005", selected_area=area
+    )
+    job = _get_status(pipeline_client, job_id)
+
+    assert job["status"] == "SUCCESS", job
+    result = job["result"]
+    assert result["n_cells"] == 2
+    assert result["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
+    overlap, _ = Geod(ellps="WGS84").geometry_area_perimeter(
+        shapely_box(-119.6, 41.0, -118.0, 42.0)
+    )
+    assert result["area"] == pytest.approx(abs(overlap), rel=1e-9)
+
+
+def test_extract_original_chaco_feature_collection(
+    chaco_pipeline_client, chaco_geometry
+):
+    job_id = _do_extract(
+        chaco_pipeline_client,
+        "test_chaco",
+        "0001",
+        "0001",
+        selected_area=chaco_geometry,
+    )
+    job = _get_status(chaco_pipeline_client, job_id)
+
+    assert job["status"] == "SUCCESS", job
+    result = job["result"]
+    # A ray-crossing check of the source rings at each cell center gives
+    # 3,395 cells whose row-major indices sum to 24,505,009.
+    assert result["n_cells"] == 3_395
+    assert result["series"][0]["values"] == pytest.approx(
+        [24_505_009 / 3_395], rel=1e-12
+    )
+
+    geod = Geod(ellps="WGS84")
+    expected_area = 0.0
+    for feature in chaco_geometry["features"]:
+        for shell, *holes in feature["geometry"]["coordinates"]:
+            shell_area, _ = geod.polygon_area_perimeter(*zip(*shell))
+            hole_areas = [geod.polygon_area_perimeter(*zip(*ring))[0] for ring in holes]
+            expected_area += abs(shell_area) - sum(map(abs, hole_areas))
+    # Allow floating-point accumulation differences between the ring sums.
+    assert result["area"] == pytest.approx(expected_area, rel=1e-9)
+
+
 # ---------------------------------------------------------------------------
 # Analyze pipeline — extract first, then analyze
 
 
-@pytest.mark.integration
 def test_analyze_on_extract_result_returns_correct_response(pipeline_client):
     job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
     assert _get_status(pipeline_client, job_id)["status"] == "SUCCESS"
@@ -287,7 +467,6 @@ def test_analyze_on_extract_result_returns_correct_response(pipeline_client):
     assert len(body["series"][0]["values"]) == 5
 
 
-@pytest.mark.integration
 def test_analyze_with_time_range_slices_series(pipeline_client):
     job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
     assert _get_status(pipeline_client, job_id)["status"] == "SUCCESS"
@@ -301,7 +480,6 @@ def test_analyze_with_time_range_slices_series(pipeline_client):
     assert len(resp.json()["series"][0]["values"]) == 3
 
 
-@pytest.mark.integration
 def test_analyze_with_zscore_transform_returns_valid_response(pipeline_client):
     job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
     assert _get_status(pipeline_client, job_id)["status"] == "SUCCESS"
@@ -322,7 +500,6 @@ def test_analyze_with_zscore_transform_returns_valid_response(pipeline_client):
     assert all(v is not None for v in values)
 
 
-@pytest.mark.integration
 def test_extract_stores_the_whole_axis_for_any_range(pipeline_client):
     job_id = _do_extract(pipeline_client, "test_annual", "0002", "0004")
     assert _get_status(pipeline_client, job_id)["status"] == "SUCCESS"
@@ -333,7 +510,6 @@ def test_extract_stores_the_whole_axis_for_any_range(pipeline_client):
     assert resp.json()["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
 
 
-@pytest.mark.integration
 def test_extract_smooths_with_the_years_before_its_range(pipeline_client):
     job_id = _do_extract(
         pipeline_client,
@@ -357,7 +533,6 @@ def test_extract_smooths_with_the_years_before_its_range(pipeline_client):
     assert series["timesteps"] == ["0003", "0004", "0005"]
 
 
-@pytest.mark.integration
 def test_extract_reference_interval_can_lie_outside_its_range(pipeline_client):
     job_id = _do_extract(
         pipeline_client,
@@ -380,7 +555,6 @@ def test_extract_reference_interval_can_lie_outside_its_range(pipeline_client):
 # Analyze pipeline — error cases (no raster I/O needed)
 
 
-@pytest.mark.integration
 async def test_analyze_rejects_a_range_the_extraction_does_not_cover(
     pipeline_client, job_store
 ):
@@ -407,7 +581,6 @@ async def test_analyze_rejects_a_range_the_extraction_does_not_cover(
     assert uncovered.status_code == 410
 
 
-@pytest.mark.integration
 async def test_job_lifecycle_keeps_private_release_provenance(
     pipeline_client, job_store, monkeypatch
 ):
@@ -451,7 +624,6 @@ async def test_job_lifecycle_keeps_private_release_provenance(
     }
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize(
     "field,value",
     [("release_id", "test_annual-r-2026.02.02"), ("declaration_digest", "e" * 64)],
@@ -474,7 +646,6 @@ def test_analyze_rejects_a_previous_source_release(
     assert "source release has changed" in response.json()["detail"]["msg"]
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -503,7 +674,6 @@ async def test_analyze_requires_a_supported_job_record(
     assert "incompatible" in response.json()["detail"]["msg"]
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize(
     "overrides, message",
     [
@@ -547,7 +717,6 @@ def test_analyze_explains_a_request_it_cannot_compute(
     assert message in resp.json()["detail"]
 
 
-@pytest.mark.integration
 def test_extract_refuses_a_window_longer_than_the_dataset(pipeline_client):
     resp = pipeline_client.post(
         EXTRACT_URL,
@@ -563,13 +732,11 @@ def test_extract_refuses_a_window_longer_than_the_dataset(pipeline_client):
     assert resp.status_code == 422
 
 
-@pytest.mark.integration
 def test_analyze_nonexistent_job_returns_404(pipeline_client):
     resp = pipeline_client.post(ANALYZE_URL, json=_analyze_payload("does-not-exist"))
     assert resp.status_code == 404
 
 
-@pytest.mark.integration
 async def test_analyze_pending_job_returns_409(pipeline_client, job_store):
     await job_store.update_job("pending-job", {"status": "PENDING"})
 
@@ -577,7 +744,6 @@ async def test_analyze_pending_job_returns_409(pipeline_client, job_store):
     assert resp.status_code == 409
 
 
-@pytest.mark.integration
 async def test_analyze_failed_job_returns_409(pipeline_client, job_store):
     await job_store.update_job(
         "failed-job", {"status": "FAILED", "error": "upstream error"}
@@ -591,7 +757,6 @@ async def test_analyze_failed_job_returns_409(pipeline_client, job_store):
 # Releases: tiles by canonical key, ranges, startup refusal
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize(
     "path, cog, band",
     [
@@ -612,7 +777,6 @@ def test_tile_resolves_the_timestep_to_its_cog_and_band(
     assert captured["band"] == band
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize(
     "path, status",
     [
@@ -632,7 +796,6 @@ def test_tile_rejects_unknown_and_malformed_timesteps(
     assert pipeline_client.get(f"/tiles/{path}/0/0/0").status_code == status
 
 
-@pytest.mark.integration
 def test_extract_range_that_selects_nothing_is_rejected(pipeline_client):
     resp = pipeline_client.post(
         EXTRACT_URL,
@@ -644,7 +807,6 @@ def test_extract_range_that_selects_nothing_is_rejected(pipeline_client):
     assert "selects no timesteps" in resp.json()["detail"]
 
 
-@pytest.mark.integration
 def test_extract_malformed_range_is_rejected(pipeline_client):
     resp = pipeline_client.post(
         EXTRACT_URL,
@@ -655,7 +817,6 @@ def test_extract_malformed_range_is_rejected(pipeline_client):
     assert resp.status_code == 422
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize("endpoint", ["extract", "analyze"])
 @pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize(
@@ -691,7 +852,6 @@ def test_invalid_calendar_ranges_return_422(
     assert "not a valid date" in response.json()["detail"]
 
 
-@pytest.mark.integration
 def test_extract_values_follow_the_axis_across_files(pipeline_client):
     job_id = _do_extract(pipeline_client, "test_monthly", "0001-11", "0002-02")
 
@@ -702,7 +862,6 @@ def test_extract_values_follow_the_axis_across_files(pipeline_client):
     assert series["time_range"] == {"gte": "0001-11", "lte": "0002-02"}
 
 
-@pytest.mark.integration
 def test_analyze_range_finer_than_the_dataset_keeps_its_first_timestep(
     pipeline_client,
 ):
@@ -720,7 +879,6 @@ def test_analyze_range_finer_than_the_dataset_keeps_its_first_timestep(
     assert resp.json()["series"][0]["timesteps"] == ["0002", "0003", "0004"]
 
 
-@pytest.mark.integration
 def test_api_refuses_to_start_on_a_wrong_pin(tmp_path, monkeypatch):
     import app.main
     from app.main import app as fastapi_app
@@ -743,7 +901,6 @@ def test_api_refuses_to_start_on_a_wrong_pin(tmp_path, monkeypatch):
             pass
 
 
-@pytest.mark.integration
 def test_api_refuses_to_start_without_a_display_entry(tmp_path, monkeypatch):
     import app.main
     from app.main import app as fastapi_app
@@ -764,7 +921,6 @@ def test_api_refuses_to_start_without_a_display_entry(tmp_path, monkeypatch):
     assert [r.requirement for r in exc_info.value.refusals] == ["DISP-001"]
 
 
-@pytest.mark.integration
 def test_metadata_serves_schema_1_0_0_in_display_order(pipeline_client):
     body = pipeline_client.get("/metadata").json()
 
@@ -776,7 +932,6 @@ def test_metadata_serves_schema_1_0_0_in_display_order(pipeline_client):
     assert monthly["variables"][0]["display"]["range"] == [1, 60]
 
 
-@pytest.mark.integration
 def test_lost_acceptance_response_recovers_the_same_job_even_at_capacity(
     pipeline_client, job_store, monkeypatch
 ):
@@ -810,7 +965,6 @@ def test_lost_acceptance_response_recovers_the_same_job_even_at_capacity(
     assert conflict.json()["detail"]["code"] == "IDEMPOTENCY_CONFLICT"
 
 
-@pytest.mark.integration
 def test_recovery_keeps_accepted_release_but_new_submissions_check_source(
     pipeline_client, monkeypatch
 ):
@@ -845,7 +999,6 @@ def test_recovery_keeps_accepted_release_but_new_submissions_check_source(
     assert fresh.json()["detail"]["code"] == "SOURCE_CHANGED"
 
 
-@pytest.mark.integration
 def test_scheduling_failure_remains_bound_to_its_key_and_releases_admission(
     pipeline_client, monkeypatch
 ):
@@ -875,7 +1028,6 @@ def test_scheduling_failure_remains_bound_to_its_key_and_releases_admission(
     _do_extract(pipeline_client, "test_annual", "0001", "0005")
 
 
-@pytest.mark.integration
 def test_retry_after_is_visible_to_browser_clients(pipeline_client, job_store):
     pipeline_client.portal.call(
         job_store.atomic_extraction,
@@ -892,7 +1044,6 @@ def test_retry_after_is_visible_to_browser_clients(pipeline_client, job_store):
     assert "Retry-After" in response.headers["access-control-expose-headers"]
 
 
-@pytest.mark.integration
 def test_openapi_declares_submission_analysis_and_structured_errors(pipeline_client):
     paths = pipeline_client.app.openapi()["paths"]
     assert paths[EXTRACT_URL]["post"]["responses"]["202"]["content"][
@@ -906,7 +1057,6 @@ def test_openapi_declares_submission_analysis_and_structured_errors(pipeline_cli
     ]["schema"]["$ref"].endswith("/JobErrorResponse")
 
 
-@pytest.mark.integration
 def test_extract_requires_an_idempotency_key_before_accepting_work(pipeline_client):
     response = pipeline_client.post(
         EXTRACT_URL, json=_extract_payload("test_annual", "0001", "0005")
@@ -925,7 +1075,6 @@ def test_extract_requires_an_idempotency_key_before_accepting_work(pipeline_clie
     assert key["required"] is True
 
 
-@pytest.mark.integration
 def test_analysis_documents_coordination_unavailability(pipeline_client):
     response = pipeline_client.app.openapi()["paths"][ANALYZE_URL]["post"]["responses"][
         "503"
