@@ -6,10 +6,10 @@ description = "SKOPE dataset metadata, map tiles, and time series extraction."
 requires-python = ">=3.13"
 dependencies = [
     # Web framework
-    "fastapi==0.162.7",
+    "fastapi==0.165.0",
     "uvicorn==0.54.0",
     # Data validation
-    "pydantic==2.14.3",
+    "pydantic==2.14.4",
     "pydantic-settings==2.16.3",
     "geojson_pydantic==2.2.0",
     # Geospatial (rasterio wheels bundle GDAL)
@@ -27,7 +27,7 @@ dependencies = [
     # Observability
     "sentry-sdk==2.75.0",
     # Job store
-    "redis==8.1.0",
+    "redis==8.2.0",
 ]
 
 # The image installs one group: dev for local development and tests,
