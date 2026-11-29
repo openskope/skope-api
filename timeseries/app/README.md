@@ -216,24 +216,45 @@ sudo sh -ec '
 
 The directory restricts host access, and the file permissions let the
 unprivileged API user read the file when Docker mounts it. The creation
-command refuses to overwrite an existing password. To use another location,
+command refuses to overwrite an existing password. The file must contain the
+64 lowercase hex digits and trailing newline emitted by `openssl rand -hex 32`.
+To use another location,
 export `SKOPE_REDIS_PASSWORD_FILE` with an absolute path outside the checkout.
 Use Docker Compose 2.24.4 or later for the network override. Local development
 and `make test` use the existing password-free configuration.
 
-The deploy target checks that the new API image can read a valid password as
-its runtime user before replacing any service.
+The deploy target validates the file as the API runtime user. When Redis is
+already running with authentication, a fresh API container must authenticate
+with the mounted password before deployment proceeds. The deploy repeats
+this check after startup before recording success.
 
 For the initial rollout and for password rotation, pause
 `POST /timeseries/extract` at ingress and verify it returns a temporary 503.
-Keep the status endpoint available while waiting for all unexpired
-reservations in Redis's `extraction:admission` record to finish. Keep
-submissions paused through deployment, then resume them and run a small
-extraction to verify the rollout.
+Keep the status endpoint available during the drain. On the application host,
+repeat this check until it reports zero unexpired reservations. Substitute the
+Redis container name if you use a custom Compose project name.
+
+```bash
+reservations=$(docker exec skope-api-redis-1 sh -ec '
+    if [ -r /run/secrets/redis_password ]; then
+        REDISCLI_AUTH="$(cat /run/secrets/redis_password)" \
+            redis-cli --user skope --raw GET extraction:admission
+    else
+        redis-cli --raw GET extraction:admission
+    fi
+') && printf '%s\n' "$reservations" | python3 -c 'import json, sys, time
+reservations = json.loads(sys.stdin.read().strip() or "{}")
+print(sum(deadline > time.time() for deadline in reservations.values()))'
+```
+
+Keep submissions paused through deployment. Clients polling status may need
+to retry transient 5xx responses while the containers are replaced. Then
+resume submissions and run a small extraction to verify the rollout.
 
 For rotation, stop the selected environment after jobs finish with
 `make down ENVIRONMENT=staging` or `make down ENVIRONMENT=prod`, replace the
-file, and deploy again. Both containers load their credentials at startup.
+file, and deploy again. The deploy should reject a password change against
+still-running Redis. Both containers load their credentials at startup.
 
 ## Deploy
 

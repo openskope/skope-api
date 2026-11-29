@@ -1,9 +1,16 @@
 #!/bin/sh
 set -eu
 
-password=$(cat /run/secrets/redis_password)
-if [ -z "$password" ]; then
-    echo 'Redis password secret is empty' >&2
+secret_file=/run/secrets/redis_password
+password=$(cat "$secret_file")
+case "$password" in
+    *[!0123456789abcdef]*) password= ;;
+esac
+if [ "${#password}" -ne 64 ] || ! cmp -s "$secret_file" - <<EOF
+$password
+EOF
+then
+    echo 'Redis password secret must contain 64 lowercase hex digits and a trailing newline' >&2
     exit 1
 fi
 

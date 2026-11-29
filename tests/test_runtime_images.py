@@ -621,9 +621,7 @@ elif name == "git" and sys.argv[1:3] == ["rev-parse", "HEAD"]:
 elif name == "gh":
     sys.exit("GitHub is unavailable")
 elif name == "docker" and (
-    os.environ.get("DEPLOY_TEST_FAIL") in sys.argv[1:] or
-    (os.environ.get("DEPLOY_TEST_FAIL") == "read_redis_password" and
-     any("read_redis_password" in arg for arg in sys.argv[1:]))
+    os.environ.get("DEPLOY_TEST_FAIL") in sys.argv[1:]
 ):
     sys.exit(1)
 """
@@ -697,11 +695,15 @@ elif name == "docker" and (
                 secret = next(
                     i
                     for i, command in enumerate(docker)
-                    if any("read_redis_password" in arg for arg in command)
+                    if "app.store.redis_preflight" in command
+                )
+                authenticated = next(
+                    i for i, command in enumerate(docker) if "--authenticate" in command
                 )
                 self.assertLess(secret, verify)
                 self.assertNotIn("--user", docker[secret])
                 self.assertLess(verify, up)
+                self.assertLess(up, authenticated)
                 self.assertIn("--metadata-only", docker[verify])
                 self.assertIn("--no-build", docker[up])
                 self.assertIn("never", docker[up])
@@ -758,7 +760,7 @@ elif name == "docker" and (
         self.assertFalse(any(command[0] == "docker" for command in commands))
 
     def test_failed_local_build_or_release_verification_never_replaces_services(self):
-        for failure in ("build", "read_redis_password", "app.registry.verify"):
+        for failure in ("build", "app.store.redis_preflight", "app.registry.verify"):
             with self.subTest(failure=failure):
                 self.commands.unlink(missing_ok=True)
                 self.environment["DEPLOY_TEST_FAIL"] = failure

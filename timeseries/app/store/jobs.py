@@ -158,11 +158,12 @@ _JOB_TTL_SECONDS = 86400  # 24 hours — matches cleanup_stale_jobs default
 def read_redis_password(password_file: Path | None) -> str:
     if password_file is None:
         raise ValueError("Redis password secret path is missing")
-    with password_file.open(encoding="utf-8", newline="") as secret:
-        password = secret.read().rstrip("\n")
-    if not password or "\0" in password:
-        raise ValueError("Redis password secret is empty or contains a null byte")
-    return password
+    password = password_file.read_bytes()
+    if re.fullmatch(rb"[0-9a-f]{64}\n", password) is None:
+        raise ValueError(
+            "Redis password secret must contain 64 lowercase hex digits and a trailing newline"
+        )
+    return password[:-1].decode("ascii")
 
 
 class RedisJobStore(JobStore):

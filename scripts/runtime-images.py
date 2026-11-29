@@ -37,6 +37,20 @@ def run(*args, capture=False, cwd=None):
     return result.stdout.strip() if capture else None
 
 
+def expect_failure(*args, message):
+    result = subprocess.run(
+        [str(arg) for arg in args], cwd=ROOT, capture_output=True, text=True, timeout=45
+    )
+    assert result.returncode and message in result.stderr, result.stderr
+
+
+def replace_redis_password(path, contents):
+    replacement = path.with_suffix(".new")
+    replacement.write_text(contents)
+    replacement.chmod(0o444)
+    replacement.replace(path)
+
+
 def inspect(image):
     return json.loads(run("docker", "image", "inspect", image, capture=True))[0]
 
@@ -464,8 +478,8 @@ def test():
         host_pin = fixture / "host-pin.yml"
         host_pin.write_text(f"release_root: {fixture / 'releases'}\n")
         redis_password = fixture / "redis-password"
-        redis_password.write_text(secrets.token_hex(32) + "\n")
-        redis_password.chmod(0o444)
+        password = secrets.token_hex(32) + "\n"
+        replace_redis_password(redis_password, password)
         for environment in ("staging", "prod"):
             # Exercise the deployed HTTP probe and startup allowance, rather
             # than a separate TCP-only approximation of readiness.
@@ -494,7 +508,12 @@ def test():
             deployed_redis = deployed["services"]["redis"]
             deployed_titiler = deployed["services"]["titiler"]
             assert set(deployed_redis["networks"]) == {"redis_net"}
-            assert "redis_net" in deployed_server["networks"]
+            assert set(deployed_server["networks"]) == {
+                "default",
+                "internal_geospatial_net",
+                "redis_net",
+            }
+            assert not deployed["networks"]["default"].get("internal")
             assert "redis_net" not in deployed_titiler["networks"]
             assert deployed["networks"]["redis_net"]["internal"]
             assert not deployed_redis.get("ports")
@@ -562,7 +581,15 @@ def test():
             ]
             try:
                 compose_override = f"COMPOSE={shlex.join(str(arg) for arg in compose)}"
-                run("make", "check-redis-secret", compose_override)
+                secret_preflight = ("make", "check-redis-secret", compose_override)
+                replace_redis_password(redis_password, "")
+                invalid_secret = "Redis password secret must contain 64 lowercase hex digits"
+                expect_failure(*secret_preflight, message=invalid_secret)
+                expect_failure(
+                    *compose, "run", "--rm", "--no-deps", "redis", message=invalid_secret
+                )
+                replace_redis_password(redis_password, password)
+                run(*secret_preflight)
                 # Use the shared deploy recipe with synthetic releases and
                 # already-built images. The dev preparation path needs no CI
                 # bundle or clean checkout; this fixture has nothing to build.
@@ -588,18 +615,24 @@ def test():
                     }, entry
                     assert entry["releases"][0]["verification"] == mode, entry
                     assert entry["releases"][0]["result"] == "passed", entry
-                redis_exec = [*compose, "exec", "-T", "redis"]
-                denied = run(*redis_exec, "redis-cli", "--raw", "ping", capture=True)
-                assert denied.startswith("NOAUTH "), denied
-                denied = run(
-                    *redis_exec,
-                    "sh",
-                    "-ec",
-                    'REDISCLI_AUTH="$(cat /run/secrets/redis_password)" '
-                    "redis-cli --user skope --raw GET unrelated-key",
-                    capture=True,
+                # An atomic rename leaves running bind mounts on the old file.
+                replace_redis_password(redis_password, secrets.token_hex(32) + "\n")
+                expect_failure(*secret_preflight, message="The Redis password was rejected")
+                replace_redis_password(redis_password, password)
+                run(*secret_preflight)
+                run("make", "verify-redis-auth", compose_override)
+                run(
+                    *compose,
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "-v",
+                    f"{ROOT / 'scripts/runtime-smoke.py'}:/smoke.py:ro",
+                    "server",
+                    "python",
+                    "/smoke.py",
+                    "redis",
                 )
-                assert denied.startswith("NOPERM "), denied
                 run(*compose, "--profile", "test", "run", "--rm", "--no-deps", "check")
             except subprocess.CalledProcessError:
                 run(*compose, "logs", "--no-color")
