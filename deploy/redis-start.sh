@@ -30,4 +30,5 @@ acl_file=/etc/skope-redis.acl
 chgrp redis "$acl_file"
 chmod 0640 "$acl_file"
 
-exec docker-entrypoint.sh redis-server --protected-mode yes --save "" --appendonly no --aclfile "$acl_file"
+exec docker-entrypoint.sh redis-server /usr/local/etc/redis/redis.conf \
+    --protected-mode yes --aclfile "$acl_file"

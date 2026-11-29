@@ -224,9 +224,10 @@ Use Docker Compose 2.24.4 or later for the network override. Local development
 and `make test` use the existing password-free configuration.
 
 The deploy target validates the file as the API runtime user. When Redis is
-already running with authentication, a fresh API container must authenticate
-with the mounted password before deployment proceeds. The deploy repeats
-this check after startup before recording success.
+reachable and requires authentication, a fresh API container checks the
+mounted password before deployment proceeds. If Redis is unavailable, the
+deploy reports that it is continuing with recovery. Authentication must pass
+after startup before the deploy records success.
 
 For the initial rollout and for password rotation, pause
 `POST /timeseries/extract` at ingress and verify it returns a temporary 503.

@@ -35,7 +35,7 @@ services:
       context: .
       dockerfile: deploy/Dockerfile.redis
     image: openskope/skope-api-redis:latest
-    command: redis-server --save "" --appendonly no
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
     restart: always
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

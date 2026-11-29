@@ -159,7 +159,7 @@ def check():
         )
 
 
-async def check_redis():
+async def check_redis(previous_password_file: Path | None = None):
     from redis.asyncio import Redis
     from redis.exceptions import AuthenticationError, NoPermissionError
 
@@ -209,22 +209,36 @@ async def check_redis():
     finally:
         await store.close()
 
-    for credentials in (
-        {},
-        {"username": "skope", "password": uuid.uuid4().hex},
-        {"username": "default", "password": read_redis_password(password_file)},
-    ):
+    denied_credentials = [
+        ("anonymous", {}),
+        ("wrong password", {"username": "skope", "password": uuid.uuid4().hex}),
+        (
+            "default user",
+            {"username": "default", "password": read_redis_password(password_file)},
+        ),
+    ]
+    if previous_password_file is not None:
+        denied_credentials.append(
+            (
+                "previous password",
+                {"username": "skope", "password": read_redis_password(previous_password_file)},
+            )
+        )
+    for label, credentials in denied_credentials:
         async with Redis(host="redis", **credentials) as client:
             try:
                 await client.ping()
             except AuthenticationError:
                 continue
-            raise AssertionError("Redis accepted an unauthorized connection")
+            raise AssertionError(f"Redis accepted an unauthorized connection ({label})")
+    if previous_password_file is not None:
+        print("Redis rotation passed: new credential accepted and previous credential rejected.")
     print("Redis ACL passed: authenticated job reads and transactions, key and command denials, and authentication failures.")
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "redis":
-        asyncio.run(check_redis())
+        previous_password_file = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+        asyncio.run(check_redis(previous_password_file))
     else:
         {"prepare": prepare, "check": check}[sys.argv[1]]()

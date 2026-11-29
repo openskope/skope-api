@@ -110,11 +110,13 @@ check-redis-secret:
 	$(REDIS_PREFLIGHT)
 	@running=$$($(COMPOSE) ps --status running --quiet redis) || exit; \
 	if [ -n "$$running" ]; then \
-		reply=$$($(COMPOSE) exec -T redis redis-cli --raw ping) || exit; \
-		case "$$reply" in \
-			NOAUTH\ *) $(MAKE) verify-redis-auth ;; \
-			PONG) ;; \
-			*) echo 'Could not determine current Redis authentication state' >&2; exit 1 ;; \
+		reply=$$($(COMPOSE) exec -T redis timeout 5 redis-cli --raw ping 2>&1); \
+		case "$$?:$$reply" in \
+			'0:NOAUTH '*) $(REDIS_PREFLIGHT) --authenticate --allow-unavailable ;; \
+			0:PONG) ;; \
+			'0:LOADING '*|'0:BUSY '*|'1:Could not connect to Redis at '*|124:*|143:*) \
+				echo 'Current Redis is unavailable. The deploy will verify authentication after startup.' >&2 ;; \
+			*) printf 'Could not determine current Redis authentication state: %s\n' "$$reply" >&2; exit 1 ;; \
 		esac; \
 	fi
 

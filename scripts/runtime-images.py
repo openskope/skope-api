@@ -479,8 +479,8 @@ def test():
         host_pin.write_text(f"release_root: {fixture / 'releases'}\n")
         redis_password = fixture / "redis-password"
         password = secrets.token_hex(32) + "\n"
-        replace_redis_password(redis_password, password)
         for environment in ("staging", "prod"):
+            replace_redis_password(redis_password, password)
             # Exercise the deployed HTTP probe and startup allowance, rather
             # than a separate TCP-only approximation of readiness.
             deployed = json.loads(
@@ -581,33 +581,40 @@ def test():
             ]
             try:
                 compose_override = f"COMPOSE={shlex.join(str(arg) for arg in compose)}"
-                secret_preflight = ("make", "check-redis-secret", compose_override)
+                deploy_log = fixture / f"{environment}-deploy.jsonl"
+                # The smoke test runs before scanning, so use the built fixture
+                # images directly and skip only the normal image preparation.
+                deploy = (
+                    "make",
+                    "--assume-old=prepare-deploy",
+                    "deploy",
+                    f"ENVIRONMENT={environment}",
+                    compose_override,
+                    f"PIN_FILE={host_pin}",
+                    f"DEPLOY_LOG={deploy_log}",
+                )
                 replace_redis_password(redis_password, "")
                 invalid_secret = "Redis password secret must contain 64 lowercase hex digits"
-                expect_failure(*secret_preflight, message=invalid_secret)
+                expect_failure(*deploy, message=invalid_secret)
                 expect_failure(
                     *compose, "run", "--rm", "--no-deps", "redis", message=invalid_secret
                 )
                 replace_redis_password(redis_password, password)
-                run(*secret_preflight)
-                # Use the shared deploy recipe with synthetic releases and
-                # already-built images. The dev preparation path needs no CI
-                # bundle or clean checkout; this fixture has nothing to build.
-                deploy_log = fixture / f"{environment}-deploy.jsonl"
+                # A running container with no Redis listener must be replaceable.
+                unavailable = fixture / "redis-unavailable.json"
+                write_json(
+                    unavailable, {"services": {"redis": {"command": ["sleep", "180"]}}}
+                )
+                run(*compose, "-f", unavailable, "up", "-d", "--no-deps", "redis")
+                unavailable_id = run(*compose, "ps", "-q", "redis", capture=True)
+                assert unavailable_id
                 for full_verification, mode in (
                     ("0", "metadata"),
                     ("1", "full"),
                 ):
-                    run(
-                        "make",
-                        "deploy-dev",
-                        compose_override,
-                        f"PIN_FILE={host_pin}",
-                        f"DEPLOY_LOG={deploy_log}",
-                        "DEPLOY_IMAGES=",
-                        f"FULL_VERIFICATION={full_verification}",
-                    )
+                    run(*deploy, f"FULL_VERIFICATION={full_verification}")
                     entry = json.loads(deploy_log.read_text().splitlines()[-1])
+                    assert entry["environment"] == environment, entry
                     assert entry["images"] == {
                         "server": images[environment],
                         "titiler": images["titiler"],
@@ -615,12 +622,28 @@ def test():
                     }, entry
                     assert entry["releases"][0]["verification"] == mode, entry
                     assert entry["releases"][0]["result"] == "passed", entry
+                assert run(*compose, "ps", "-q", "redis", capture=True) != unavailable_id
                 # An atomic rename leaves running bind mounts on the old file.
-                replace_redis_password(redis_password, secrets.token_hex(32) + "\n")
-                expect_failure(*secret_preflight, message="The Redis password was rejected")
+                previous_log = deploy_log.read_bytes()
+                previous_containers = run(*compose, "ps", "-q", capture=True)
+                assert len(previous_containers.splitlines()) == 3, previous_containers
+                rotated_password = secrets.token_hex(32) + "\n"
+                replace_redis_password(redis_password, rotated_password)
+                expect_failure(*deploy, message="The Redis password was rejected")
+                assert run(*compose, "ps", "-q", capture=True) == previous_containers
+                assert deploy_log.read_bytes() == previous_log
                 replace_redis_password(redis_password, password)
-                run(*secret_preflight)
-                run("make", "verify-redis-auth", compose_override)
+                redis_check = ["redis"]
+                if environment == "staging":
+                    previous_password_file = fixture / "previous-redis-password"
+                    replace_redis_password(previous_password_file, password)
+                    run("make", "down", f"ENVIRONMENT={environment}", compose_override)
+                    replace_redis_password(redis_password, rotated_password)
+                    run(*deploy, "FULL_VERIFICATION=0")
+                    assert deploy_log.read_bytes().splitlines()[:-1] == (
+                        previous_log.splitlines()
+                    )
+                    redis_check.append(f"/fixtures/{previous_password_file.name}")
                 run(
                     *compose,
                     "run",
@@ -631,7 +654,7 @@ def test():
                     "server",
                     "python",
                     "/smoke.py",
-                    "redis",
+                    *redis_check,
                 )
                 run(*compose, "--profile", "test", "run", "--rm", "--no-deps", "check")
             except subprocess.CalledProcessError:
