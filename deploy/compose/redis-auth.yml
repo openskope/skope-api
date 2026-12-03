@@ -1,0 +1,30 @@
+services:
+  server:
+    environment:
+      REDIS_URL: redis://skope@redis:6379
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+    secrets:
+      - redis_password
+    networks:
+      - redis_net
+
+  redis:
+    command: ["skope-redis-start"]
+    secrets:
+      - redis_password
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          password=$$(cat /run/secrets/redis_password) &&
+          [ "$$(REDISCLI_AUTH="$$password" redis-cli --user skope --raw ping)" = PONG ]
+    networks: !override
+      - redis_net
+
+networks:
+  redis_net:
+    internal: true
+
+secrets:
+  redis_password:
+    file: ${SKOPE_REDIS_PASSWORD_FILE:-/etc/skope-api/redis-password}

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -34,6 +35,20 @@ def run(*args, capture=False, cwd=None):
         text=True,
     )
     return result.stdout.strip() if capture else None
+
+
+def expect_failure(*args, message):
+    result = subprocess.run(
+        [str(arg) for arg in args], cwd=ROOT, capture_output=True, text=True, timeout=45
+    )
+    assert result.returncode and message in result.stderr, result.stderr
+
+
+def replace_redis_password(path, contents):
+    replacement = path.with_suffix(".new")
+    replacement.write_text(contents)
+    replacement.chmod(0o444)
+    replacement.replace(path)
 
 
 def inspect(image):
@@ -462,7 +477,10 @@ def test():
         )
         host_pin = fixture / "host-pin.yml"
         host_pin.write_text(f"release_root: {fixture / 'releases'}\n")
+        redis_password = fixture / "redis-password"
+        password = secrets.token_hex(32) + "\n"
         for environment in ("staging", "prod"):
+            replace_redis_password(redis_password, password)
             # Exercise the deployed HTTP probe and startup allowance, rather
             # than a separate TCP-only approximation of readiness.
             deployed = json.loads(
@@ -471,26 +489,44 @@ def test():
                     f"SKOPE_RELEASE_ROOT={fixture / 'releases'}",
                     f"SKOPE_OPERATOR_UID={os.getuid()}",
                     f"SKOPE_OPERATOR_GID={os.getgid()}",
+                    f"SKOPE_REDIS_PASSWORD_FILE={redis_password}",
                     "docker",
                     "compose",
                     "-f",
                     "deploy/compose/base.yml",
                     "-f",
                     f"deploy/compose/{environment}.yml",
+                    "-f",
+                    "deploy/compose/redis-auth.yml",
                     "config",
                     "--format",
                     "json",
                     capture=True,
                 )
             )
+            deployed_server = deployed["services"]["server"]
+            deployed_redis = deployed["services"]["redis"]
+            deployed_titiler = deployed["services"]["titiler"]
+            assert set(deployed_redis["networks"]) == {"redis_net"}
+            assert set(deployed_server["networks"]) == {
+                "default",
+                "internal_geospatial_net",
+                "redis_net",
+            }
+            assert not deployed["networks"]["default"].get("internal")
+            assert "redis_net" not in deployed_titiler["networks"]
+            assert deployed["networks"]["redis_net"]["internal"]
+            assert not deployed_redis.get("ports")
             compose_path = fixture / f"{environment}.json"
             config = {
                 "services": {
                     "server": {
                         "image": images[environment],
-                        "healthcheck": deployed["services"]["server"]["healthcheck"],
+                        "healthcheck": deployed_server["healthcheck"],
+                        "networks": deployed_server["networks"],
+                        "secrets": deployed_server["secrets"],
                         "environment": {
-                            "REDIS_URL": "redis://redis:6379",
+                            **deployed_server["environment"],
                             "SENTRY_DSN": "",
                             "RELEASE_PIN_PATH": "/fixtures/pin.json",
                             "DISPLAY_PREFERENCES_PATH": "/fixtures/preferences.json",
@@ -507,17 +543,15 @@ def test():
                     "titiler": {
                         "image": images["titiler"],
                         "volumes": [f"{fixture / 'releases'}:/releases:ro"],
-                        "healthcheck": deployed["services"]["titiler"]["healthcheck"],
+                        "healthcheck": deployed_titiler["healthcheck"],
+                        "networks": deployed_titiler["networks"],
                     },
                     "redis": {
                         "image": images["redis"],
-                        "command": ["redis-server", "--save", "", "--appendonly", "no"],
-                        "healthcheck": {
-                            "test": ["CMD", "redis-cli", "ping"],
-                            "interval": "1s",
-                            "timeout": "3s",
-                            "retries": 30,
-                        },
+                        "command": deployed_redis["command"],
+                        "healthcheck": deployed_redis["healthcheck"],
+                        "networks": deployed_redis["networks"],
+                        "secrets": deployed_redis["secrets"],
                     },
                     "check": {
                         "image": images["dev"],
@@ -527,10 +561,14 @@ def test():
                         ],
                         "command": ["python", "/smoke.py", "check"],
                         "profiles": ["test"],
+                        "networks": ["internal_geospatial_net"],
                     },
                 },
-                # No external access, host ports, credentials or real datasets.
-                "networks": {"default": {"internal": True}},
+                # Keep the synthetic stack isolated from external traffic.
+                "networks": {
+                    name: {"internal": True} for name in deployed["networks"]
+                },
+                "secrets": deployed["secrets"],
             }
             write_json(compose_path, config)
             compose = [
@@ -542,24 +580,41 @@ def test():
                 compose_path,
             ]
             try:
-                # Use the shared deploy recipe with synthetic releases and
-                # already-built images. The dev preparation path needs no CI
-                # bundle or clean checkout; this fixture has nothing to build.
+                compose_override = f"COMPOSE={shlex.join(str(arg) for arg in compose)}"
                 deploy_log = fixture / f"{environment}-deploy.jsonl"
+                # The smoke test runs before scanning, so use the built fixture
+                # images directly and skip only the normal image preparation.
+                deploy = (
+                    "make",
+                    "--assume-old=prepare-deploy",
+                    "deploy",
+                    f"ENVIRONMENT={environment}",
+                    compose_override,
+                    f"PIN_FILE={host_pin}",
+                    f"DEPLOY_LOG={deploy_log}",
+                )
+                replace_redis_password(redis_password, "")
+                invalid_secret = "Redis password secret must contain 64 lowercase hex digits"
+                expect_failure(*deploy, message=invalid_secret)
+                expect_failure(
+                    *compose, "run", "--rm", "--no-deps", "redis", message=invalid_secret
+                )
+                replace_redis_password(redis_password, password)
+                # A running container with no Redis listener must be replaceable.
+                unavailable = fixture / "redis-unavailable.json"
+                write_json(
+                    unavailable, {"services": {"redis": {"command": ["sleep", "180"]}}}
+                )
+                run(*compose, "-f", unavailable, "up", "-d", "--no-deps", "redis")
+                unavailable_id = run(*compose, "ps", "-q", "redis", capture=True)
+                assert unavailable_id
                 for full_verification, mode in (
                     ("0", "metadata"),
                     ("1", "full"),
                 ):
-                    run(
-                        "make",
-                        "deploy-dev",
-                        f"COMPOSE={shlex.join(str(arg) for arg in compose)}",
-                        f"PIN_FILE={host_pin}",
-                        f"DEPLOY_LOG={deploy_log}",
-                        "DEPLOY_IMAGES=",
-                        f"FULL_VERIFICATION={full_verification}",
-                    )
+                    run(*deploy, f"FULL_VERIFICATION={full_verification}")
                     entry = json.loads(deploy_log.read_text().splitlines()[-1])
+                    assert entry["environment"] == environment, entry
                     assert entry["images"] == {
                         "server": images[environment],
                         "titiler": images["titiler"],
@@ -567,6 +622,40 @@ def test():
                     }, entry
                     assert entry["releases"][0]["verification"] == mode, entry
                     assert entry["releases"][0]["result"] == "passed", entry
+                assert run(*compose, "ps", "-q", "redis", capture=True) != unavailable_id
+                # An atomic rename leaves running bind mounts on the old file.
+                previous_log = deploy_log.read_bytes()
+                previous_containers = run(*compose, "ps", "-q", capture=True)
+                assert len(previous_containers.splitlines()) == 3, previous_containers
+                rotated_password = secrets.token_hex(32) + "\n"
+                replace_redis_password(redis_password, rotated_password)
+                expect_failure(*deploy, message="The Redis password was rejected")
+                assert run(*compose, "ps", "-q", capture=True) == previous_containers
+                assert deploy_log.read_bytes() == previous_log
+                replace_redis_password(redis_password, password)
+                redis_check = ["redis"]
+                if environment == "staging":
+                    previous_password_file = fixture / "previous-redis-password"
+                    replace_redis_password(previous_password_file, password)
+                    run("make", "down", f"ENVIRONMENT={environment}", compose_override)
+                    replace_redis_password(redis_password, rotated_password)
+                    run(*deploy, "FULL_VERIFICATION=0")
+                    assert deploy_log.read_bytes().splitlines()[:-1] == (
+                        previous_log.splitlines()
+                    )
+                    redis_check.append(f"/fixtures/{previous_password_file.name}")
+                run(
+                    *compose,
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "-v",
+                    f"{ROOT / 'scripts/runtime-smoke.py'}:/smoke.py:ro",
+                    "server",
+                    "python",
+                    "/smoke.py",
+                    *redis_check,
+                )
                 run(*compose, "--profile", "test", "run", "--rm", "--no-deps", "check")
             except subprocess.CalledProcessError:
                 run(*compose, "logs", "--no-color")

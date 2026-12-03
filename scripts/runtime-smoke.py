@@ -1,5 +1,6 @@
 """Synthetic raster checks inside the real API/TiTiler/Redis containers."""
 
+import asyncio
 import importlib.util
 import json
 from pathlib import Path
@@ -158,5 +159,86 @@ def check():
         )
 
 
+async def check_redis(previous_password_file: Path | None = None):
+    from redis.asyncio import Redis
+    from redis.exceptions import AuthenticationError, NoPermissionError
+
+    from app.config import get_settings
+    from app.store.jobs import RedisJobStore, read_redis_password
+
+    settings = get_settings()
+    password_file = settings.redis_password_file
+    store = RedisJobStore(settings.redis_url, password_file=password_file)
+    job_id = uuid.uuid4().hex
+    owner = uuid.uuid4().hex
+    payload = {"status": "PENDING"}
+    try:
+        await store.healthcheck()
+        assert await store.get_job_status(job_id) is None
+        await store.update_job(job_id, payload)
+        assert await store.get_job_status(job_id) == payload
+
+        def reserve(state):
+            assert state["data"] == payload
+            state["meta"] = {
+                "status": "PENDING",
+                "owner": owner,
+                "lease_expires_at": time.time() + 60,
+            }
+            state["active"][job_id] = time.time() + 60
+
+        def clear(state):
+            assert state["lease_valid"] and state["meta"]["owner"] == owner
+            assert job_id in state["active"]
+            state.update(meta=None, data=None)
+            state["active"].pop(job_id)
+
+        await store.atomic_extraction(job_id, reserve)
+        await store.atomic_extraction(job_id, clear)
+        assert await store.get_job_status(job_id) is None
+
+        for operation in (
+            ("GET", "unrelated-key"),
+            ("CONFIG", "GET", "maxmemory"),
+        ):
+            try:
+                await store._client.execute_command(*operation)
+            except NoPermissionError:
+                continue
+            raise AssertionError(f"Redis permitted a restricted operation: {operation}")
+    finally:
+        await store.close()
+
+    denied_credentials = [
+        ("anonymous", {}),
+        ("wrong password", {"username": "skope", "password": uuid.uuid4().hex}),
+        (
+            "default user",
+            {"username": "default", "password": read_redis_password(password_file)},
+        ),
+    ]
+    if previous_password_file is not None:
+        denied_credentials.append(
+            (
+                "previous password",
+                {"username": "skope", "password": read_redis_password(previous_password_file)},
+            )
+        )
+    for label, credentials in denied_credentials:
+        async with Redis(host="redis", **credentials) as client:
+            try:
+                await client.ping()
+            except AuthenticationError:
+                continue
+            raise AssertionError(f"Redis accepted an unauthorized connection ({label})")
+    if previous_password_file is not None:
+        print("Redis rotation passed: new credential accepted and previous credential rejected.")
+    print("Redis ACL passed: authenticated job reads and transactions, key and command denials, and authentication failures.")
+
+
 if __name__ == "__main__":
-    {"prepare": prepare, "check": check}[sys.argv[1]]()
+    if sys.argv[1] == "redis":
+        previous_password_file = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+        asyncio.run(check_redis(previous_password_file))
+    else:
+        {"prepare": prepare, "check": check}[sys.argv[1]]()

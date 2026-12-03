@@ -68,12 +68,14 @@ async def lifespan(app: FastAPI):
     cleanup_stale_jobs()
     logger.info("Stale jobs cleaned up.")
 
+    job_store = create_job_store(
+        settings.redis_url, password_file=settings.redis_password_file
+    )
     # The limits ensure we don't overwhelm Titiler while handling concurrency
     limits = httpx.Limits(max_keepalive_connections=20, max_connections=100)
     async_client = httpx.AsyncClient(
         timeout=httpx.Timeout(10.0, read=60.0), limits=limits
     )
-    job_store = create_job_store(settings.redis_url)
     try:
         (
             app.state.registry,
