@@ -3,7 +3,9 @@ FROM ghcr.io/developmentseed/titiler:latest
 
 USER root
 # The upstream image uses Wolfi. Patch installed OS packages before testing.
-RUN apk upgrade --no-cache
+# Remove the two overrides once the upstream image pins OpenSSL 4.0.4-r0 or newer.
+RUN apk add --no-cache 'openssl-4.0-libcrypto>=4.0.4-r0' 'openssl-4.0-libssl>=4.0.4-r0' \
+    && apk upgrade --no-cache
 
 WORKDIR /app
 COPY skope_titiler/ /app/skope_titiler/
