@@ -59,12 +59,15 @@ def _normalized(time_range: TimeRange | None, precision: str) -> TimeRange | Non
     if time_range is None:
         return None
     try:
-        return TimeRange(
-            gte=normalize_key(time_range.gte, precision),
-            lte=normalize_key(time_range.lte, precision),
-        )
+        start = normalize_key(time_range.gte, precision)
+        end = normalize_key(time_range.lte, precision)
     except MalformedTimestep as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if start > end:
+        raise HTTPException(
+            status_code=422, detail="Start date cannot be after end date."
+        )
+    return TimeRange(gte=start, lte=end)
 
 
 def _with_normalized_ranges(payload, precision: str):

@@ -765,7 +765,7 @@ async def test_analyze_requires_a_supported_job_record(
             {
                 "transform": {
                     "type": "ZScoreFixedInterval",
-                    "time_range": {"gte": "0003", "lte": "0003"},
+                    "time_range": {"gte": "0003-01-01", "lte": "0003"},
                 }
             },
             "needs at least 2",
@@ -887,15 +887,17 @@ def test_extract_malformed_range_is_rejected(pipeline_client):
 @pytest.mark.parametrize("endpoint", ["extract", "analyze"])
 @pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize(
-    "dataset_id,lower,upper",
+    "dataset_id,lower,upper,message",
     [
-        ("test_annual", "0000", "0004"),
-        ("test_monthly", "0002-13", "0004-12"),
-        ("test_monthly", "0002-00-01", "0004-01-01"),
+        ("test_annual", "0000", "0004", "not a valid date"),
+        ("test_annual", "0004", "0002-01-01", "after end date"),
+        ("test_annual", "0002-01-02", "0004", "year-precision"),
+        ("test_monthly", "0002-13", "0004-12", "not a valid date"),
+        ("test_monthly", "0002-00-01", "0004-01-01", "not a valid date"),
     ],
 )
-def test_invalid_calendar_ranges_return_422(
-    pipeline_client, endpoint, reference, dataset_id, lower, upper
+def test_invalid_ranges_return_422(
+    pipeline_client, endpoint, reference, dataset_id, lower, upper, message
 ):
     invalid_range = {"gte": lower, "lte": upper}
     overrides = (
@@ -916,7 +918,35 @@ def test_invalid_calendar_ranges_return_422(
     )
 
     assert response.status_code == 422, response.text
-    assert "not a valid date" in response.json()["detail"]
+    assert message in response.json()["detail"]
+
+
+@pytest.mark.parametrize("endpoint", ["extract", "analyze"])
+@pytest.mark.parametrize("start,end", [("0002-01-01", "0002"), ("0002", "0002-01-01")])
+def test_mixed_precision_output_and_reference_ranges(
+    pipeline_client, endpoint, start, end
+):
+    options = {
+        "time_range": {"gte": start, "lte": end},
+        "transform": {
+            "type": "ZScoreFixedInterval",
+            "time_range": {"gte": "0001-01-01", "lte": "0003"},
+        },
+    }
+    if endpoint == "extract":
+        job_id = _do_extract(pipeline_client, "test_annual", start, end, **options)
+        result = _get_status(pipeline_client, job_id)["result"]
+    else:
+        job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
+        response = pipeline_client.post(
+            ANALYZE_URL, json=_analyze_payload(job_id, **options)
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+
+    assert result["series"][0]["timesteps"] == ["0002"]
+    assert result["series"][0]["values"] == [0.0]
+    assert result["transform"]["time_range"] == {"gte": "0001", "lte": "0003"}
 
 
 def test_extract_values_follow_the_axis_across_files(pipeline_client):
