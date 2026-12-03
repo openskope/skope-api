@@ -216,8 +216,9 @@ class RecoverableJobs:
         result=None,
         base_series=None,
         error=None,
-        error_code=None
+        error_code=None,
     ):
+        """Return whether the requested terminal outcome was recorded."""
         if status not in {"SUCCESS", "FAILED", "TIMED_OUT"}:
             raise ValueError("Completion requires a terminal job status.")
 
@@ -226,9 +227,20 @@ class RecoverableJobs:
             meta = self._reconcile(state, now)
             if not meta or meta["owner"] != owner or meta["status"] not in ACTIVE:
                 return False
-            meta.update(status=status, finished_at=now)
-            if error is not None:
+            terminal_status = status
+            if status == "SUCCESS":
+                if now >= meta["processing_deadline"] or state.get("deadline_elapsed"):
+                    terminal_status = "TIMED_OUT"
+                    meta.update(
+                        error=f"Processing exceeded {meta['processing_ms']} ms.",
+                        error_code="PROCESSING_TIMEOUT",
+                    )
+                else:
+                    # The store fences this decision through publication.
+                    state["success_deadline"] = meta["processing_deadline"]
+            elif error is not None:
                 meta.update(error=error, error_code=error_code)
+            meta.update(status=terminal_status, finished_at=now)
             state["data"] = (
                 {
                     "schema_version": "1.0.0",
@@ -237,11 +249,11 @@ class RecoverableJobs:
                     "result": result,
                     "base_series": base_series,
                 }
-                if status == "SUCCESS"
+                if terminal_status == "SUCCESS"
                 else None
             )
             state["active"].pop(job_id, None)
-            return True
+            return terminal_status == status
 
         return await self._atomic(job_id, change)
 

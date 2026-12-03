@@ -105,6 +105,8 @@ class FileSystemJobStore(JobStore):
             "active": ".admission.json",
         }
 
+        retry = object()
+
         def transaction():
             def read(name, default):
                 path = os.path.join(self.directory, name)
@@ -132,6 +134,16 @@ class FileSystemJobStore(JobStore):
                 else:
                     with open(path + ".tmp", "w") as handle:
                         handle.write(after[key])
+                    if (
+                        key == "meta"
+                        and "success_deadline" in state
+                        and time.time() >= state["success_deadline"]
+                    ):
+                        # Still under the lock, before publishing SUCCESS. Drop
+                        # the staged result and reconsider timeout vs lease loss.
+                        os.remove(path + ".tmp")
+                        os.remove(os.path.join(self.directory, paths["data"]))
+                        return retry
                     os.replace(path + ".tmp", path)
             return result
 
@@ -147,7 +159,10 @@ class FileSystemJobStore(JobStore):
             try:
                 # Once writing starts, wait for it to finish before releasing
                 # the lock, including on cancellation.
-                return await anyio.to_thread.run_sync(transaction)
+                while True:
+                    result = await anyio.to_thread.run_sync(transaction)
+                    if result is not retry:
+                        return result
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
@@ -199,6 +214,7 @@ class RedisJobStore(JobStore):
         ]
         # WATCH/MULTI makes the idempotency check and capacity reservation one
         # transaction across API workers. No process-local lock is authoritative.
+        deadline_elapsed = False
         for _ in range(32):
             async with self._client.pipeline() as pipe:
                 try:
@@ -218,6 +234,7 @@ class RedisJobStore(JobStore):
                     state["lease_valid"] = bool(
                         state["meta"] and raw[3] == state["meta"]["owner"]
                     )
+                    state["deadline_elapsed"] = deadline_elapsed
                     before = _snapshot(state)
                     result = change(state)
                     after = _snapshot(state)
@@ -225,7 +242,22 @@ class RedisJobStore(JobStore):
                         return result
                     now = time.time()
                     meta = state["meta"] or {}
+                    deadline = state.get("success_deadline")
+                    if deadline is not None:
+                        # WATCH the shorter processing deadline as well as the
+                        # ownership lease. Expiry during EXEC preparation retries
+                        # the transition, even if the owner is still live.
+                        fence = f"{keys[3]}:success:{meta['owner']}"
+                        await pipe.set(
+                            fence, "1", nx=True, pxat=math.floor(deadline * 1000)
+                        )
+                        await pipe.watch(fence)
+                        if await pipe.get(fence) is None:
+                            deadline_elapsed = True
+                            continue
                     pipe.multi()
+                    if deadline is not None:
+                        pipe.delete(fence)
                     for name, key, expires in [
                         (
                             "meta",

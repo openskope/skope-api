@@ -58,7 +58,10 @@ Pending work has 10 seconds to start, followed by 5 seconds of recovery grace.
 At claim, `processing_deadline` becomes the actual start plus the requested
 processing budget (at most 20 seconds). Claim/store response time consumes that
 budget, and late computation or serialization cannot publish success merely
-because a cancellation callback was delayed. The running ownership lease ends five
+because a cancellation callback was delayed. A success transition reaching the
+store at or after the processing deadline, including a delayed publication, records
+`TIMED_OUT / PROCESSING_TIMEOUT` and discards the payload while the owner still
+holds its lease. The running ownership lease ends five
 seconds after that deadline. Any read or recovery attempt reconciles an expired
 lease to terminal `FAILED / WORKER_LOST`; admission also discards expired leases.
 A delayed worker cannot claim after its dispatch deadline, and a stale owner
