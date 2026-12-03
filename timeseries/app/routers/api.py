@@ -30,7 +30,7 @@ from app.schemas.timeseries import (
     ZScoreFixedInterval,
     ZScoreMovingInterval,
 )
-from app.vendor.timeaxis import MalformedTimestep, UnknownTimestep, parse_key
+from app.vendor.timeaxis import MalformedTimestep, UnknownTimestep
 from app.store.jobs import JobStore, get_job_store
 from app.core.validation import (
     validate_dataset_and_variable,
@@ -65,33 +65,6 @@ def _normalized(time_range: TimeRange | None, precision: str) -> TimeRange | Non
         )
     except MalformedTimestep as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-def _covers(
-    stored: list[str],
-    time_range: TimeRange | None,
-    release: ServedRelease,
-    precision: str,
-) -> bool:
-    """Whether a stored series holds every axis timestep in the range.
-
-    A stored series is a contiguous run of the axis, so its ends decide. A
-    stored series from a release at another precision covers nothing.
-    """
-    if release.axis.precision != precision:
-        return False
-    keys = release.axis.keys()
-    lo, hi = parse_key(keys[0], precision), parse_key(keys[-1], precision)
-    if time_range is not None:
-        lo = max(lo, parse_key(time_range.gte, precision))
-        hi = min(hi, parse_key(time_range.lte, precision))
-    if lo > hi:
-        # No axis timestep in the range: nothing to cover, and the analysis
-        # reports the empty range.
-        return True
-    return (
-        parse_key(stored[0], precision) <= lo and parse_key(stored[-1], precision) >= hi
-    )
 
 
 def _with_normalized_ranges(payload, precision: str):
@@ -378,24 +351,20 @@ async def analyze_timeseries(
             "The source release has changed. Start a new attempt.",
         )
 
-    precision = provenance.precision
-    payload = _with_normalized_ranges(payload, precision)
-    base_data = record.base_series.model_dump()
-
-    # Slicing a stored series that doesn't cover the range would silently drop
-    # timesteps.
-    if not _covers(base_data["timesteps"], payload.time_range, release, precision):
+    # Smoothing and reference intervals can use timesteps outside the output range.
+    if tuple(record.base_series.timesteps) != release.axis.keys():
         raise JobContractError(
             410,
             "EXTRACTION_INCOMPATIBLE",
-            "The extraction doesn't cover the time range. Start a new attempt.",
+            "The stored timesteps do not match the release axis. Start a new attempt.",
         )
+    payload = _with_normalized_ranges(payload, provenance.precision)
     _check_windows(payload, release)
 
     try:
         return await analyze_bounded(
             payload,
-            base_data,
+            record.base_series.model_dump(),
             record.result.model_dump(),
             request.app.state.analysis_limiter,
         )

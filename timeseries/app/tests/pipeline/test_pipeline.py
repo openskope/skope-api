@@ -551,34 +551,101 @@ def test_extract_reference_interval_can_lie_outside_its_range(pipeline_client):
     assert job["result"]["series"][0]["values"] == [5.0, 7.0]
 
 
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ({"method": "trailing", "width": 2}, [1.5, 2.5, None, None]),
+        ({"method": "centered", "width": 3}, [2.0, None, None, None]),
+    ],
+)
+def test_analyze_matches_fresh_smoothing_with_nodata(
+    nodata_pipeline_client, options, expected
+):
+    client = nodata_pipeline_client
+    analysis = {
+        "requested_series_options": [
+            {
+                "name": "smoothed",
+                "smoother": {"type": "MovingAverageSmoother", **options},
+            }
+        ]
+    }
+    fresh = _do_extract(client, "test_annual", "0002", "0005", **analysis)
+    initial = _do_extract(client, "test_annual", "0001", "0001")
+    response = client.post(
+        ANALYZE_URL,
+        json=_analyze_payload(
+            initial, time_range={"gte": "0002", "lte": "0005"}, **analysis
+        ),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == _get_status(client, fresh)["result"]
+    assert response.json()["series"][0]["values"] == expected
+
+
+def test_analyze_matches_fresh_external_reference_with_nodata(nodata_pipeline_client):
+    client = nodata_pipeline_client
+    transform = {
+        "type": "ZScoreFixedInterval",
+        "time_range": {"gte": "0001", "lte": "0002"},
+    }
+    fresh = _do_extract(client, "test_annual", "0003", "0005", transform=transform)
+    initial = _do_extract(client, "test_annual", "0006", "0006")
+    response = client.post(
+        ANALYZE_URL,
+        json=_analyze_payload(
+            initial, time_range={"gte": "0003", "lte": "0005"}, transform=transform
+        ),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == _get_status(client, fresh)["result"]
+    assert response.json()["series"][0]["values"] == [3.0, None, 7.0]
+
+
 # ---------------------------------------------------------------------------
-# Analyze pipeline — error cases (no raster I/O needed)
+# Analyze pipeline — error cases
 
 
-async def test_analyze_rejects_a_range_the_extraction_does_not_cover(
-    pipeline_client, job_store
+@pytest.mark.parametrize(
+    "timesteps",
+    [
+        ["0002", "0003", "0004", "0005"],
+        ["0001", "0002", "0004", "0005"],
+        ["0001", "0002", "0003", "0004", "0006"],
+    ],
+    ids=["missing-start", "missing-interior", "off-axis-substitution"],
+)
+async def test_analyze_requires_the_exact_release_axis(
+    pipeline_client, job_store, timesteps
 ):
     job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
     stored = await job_store.get_job_status(job_id)
-    stored["base_series"] = {
-        "timesteps": ["0002", "0003", "0004"],
-        "mean": [2.0, 3.0, 4.0],
-        "median": [2.0, 3.0, 4.0],
-    }
-    await job_store.update_job("short-job", stored)
+    values = [float(step) for step in timesteps]
+    stored["base_series"] = {"timesteps": timesteps, "mean": values, "median": values}
+    await job_store.update_job(job_id, stored)
 
-    covered = pipeline_client.post(
+    response = pipeline_client.post(
         ANALYZE_URL,
-        json=_analyze_payload("short-job", time_range={"gte": "0002", "lte": "0003"}),
-    )
-    uncovered = pipeline_client.post(
-        ANALYZE_URL,
-        json=_analyze_payload("short-job", time_range={"gte": "0001", "lte": "0005"}),
+        json=_analyze_payload(
+            job_id,
+            time_range={"gte": "0002", "lte": "0002"},
+            requested_series_options=[
+                {
+                    "name": "smoothed",
+                    "smoother": {
+                        "type": "MovingAverageSmoother",
+                        "method": "trailing",
+                        "width": 2,
+                    },
+                }
+            ],
+        ),
     )
 
-    assert covered.status_code == 200
-    # 410, not 422: the client extracts again rather than showing an error.
-    assert uncovered.status_code == 410
+    assert response.status_code == 410
+    assert response.json()["detail"]["code"] == "EXTRACTION_INCOMPATIBLE"
 
 
 async def test_job_lifecycle_keeps_private_release_provenance(

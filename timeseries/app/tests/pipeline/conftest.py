@@ -112,6 +112,18 @@ def pipeline_client(monkeypatch, tmp_path, job_store):
 
 
 @pytest.fixture
+def nodata_pipeline_client(monkeypatch, tmp_path, job_store):
+    root = tmp_path / "releases"
+    data = _cube(6)
+    data[3] = -9999
+    release = build_release(
+        root, "test_annual", {"ppt": data}, transform=GRID, nodata=-9999
+    )
+    with _serve_releases(monkeypatch, tmp_path, job_store, root, [release]) as client:
+        yield client
+
+
+@pytest.fixture
 def chaco_pipeline_client(monkeypatch, tmp_path, job_store, chaco_grid):
     transform, (rows, cols) = chaco_grid
     # One band whose value is the cell's row-major index.
