@@ -163,7 +163,11 @@ def calculate_spatial_coverage(
 
     crs = CRS.from_string(dataset_crs)
     if crs.is_geographic:
-        area, _ = crs.get_geod().geometry_area_perimeter(polygons)
+        # GeoJSON's edges, like the grid's, are straight in longitude and
+        # latitude. Geodesics between vertices 0.1° apart follow them to ~1e-7.
+        area, _ = crs.get_geod().geometry_area_perimeter(
+            shapely.segmentize(polygons, 0.1)
+        )
         total_area = abs(area)
     else:
         x_axis, y_axis = crs.axis_info[:2]

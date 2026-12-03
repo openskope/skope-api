@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 from pyproj import Geod
-from shapely import contains_xy
-from shapely.geometry import MultiPolygon, Point, box, mapping, shape
+from shapely import contains_xy, segmentize
+from shapely.geometry import MultiPolygon, Point, Polygon, box, mapping, shape
 
 from app.core.spatial import calculate_spatial_coverage, resolve_spatial_window
 from app.exceptions import SelectedAreaOutOfBoundsError
@@ -65,7 +65,10 @@ def _select(shapes, grid=GRID, grid_shape=GRID_SHAPE):
 
 
 def _geodesic_area(shape):
-    area, _ = Geod(ellps="WGS84").geometry_area_perimeter(shape)
+    """The area with edges straight in longitude and latitude: the geodesic
+    area once the edges are short enough to follow them (1e-4°: to ~1e-13).
+    The API's 0.1° edges follow them to ~1e-7."""
+    area, _ = Geod(ellps="WGS84").geometry_area_perimeter(segmentize(shape, 1e-4))
     return abs(area)
 
 
@@ -139,7 +142,7 @@ def test_coverage_counts_only_the_overlap():
     _, mask, n_cells, area = _select([box(5.0, 2.0, 15.0, 4.0)])
 
     assert n_cells == 10 and mask.sum() == 10
-    assert area == pytest.approx(_geodesic_area(box(5.0, 2.0, 10.0, 4.0)), rel=1e-9)
+    assert area == pytest.approx(_geodesic_area(box(5.0, 2.0, 10.0, 4.0)), rel=1e-6)
 
 
 def test_disconnected_polygons_keep_their_cells_in_both_request_formats():
@@ -164,7 +167,7 @@ def test_disconnected_polygons_keep_their_cells_in_both_request_formats():
         assert _offsets(window) == (0, 0, 6, 6)
         np.testing.assert_array_equal(mask, expected_mask)
         assert n_cells == 3
-        assert area == pytest.approx(expected_area, rel=1e-9)
+        assert area == pytest.approx(expected_area, rel=1e-6)
 
 
 def test_joined_polygons_use_cell_centers_as_one_component():
@@ -205,7 +208,7 @@ def test_a_shape_off_the_grid_does_not_widen_the_window():
 
     assert _offsets(window) == (0, 0, 1, 1)
     assert n_cells == 1 and mask.all()
-    assert area == pytest.approx(_geodesic_area(on_grid), rel=1e-9)
+    assert area == pytest.approx(_geodesic_area(on_grid), rel=1e-6)
 
 
 def test_a_polygon_touching_only_the_edge_is_dropped():
@@ -235,6 +238,15 @@ def test_polygon_contacts_leave_a_valid_selection_unchanged(combine_parts):
     np.testing.assert_array_equal(mask, expected_mask)
     assert n_cells == expected_count
     assert area == expected_area
+
+
+def test_the_area_does_not_depend_on_where_the_vertices_fall():
+    # The same square, with extra vertices on two of its edges.
+    square = box(1.0, 1.0, 4.0, 4.0)
+    split = Polygon([(1, 1), (2.37, 1), (4, 1), (4, 2.9), (4, 4), (1, 4)])
+
+    assert _select([split])[3] == pytest.approx(_select([square])[3], rel=1e-6)
+    assert _select([square])[3] == pytest.approx(_geodesic_area(square), rel=1e-6)
 
 
 def test_a_point_off_the_grid_is_dropped_beside_an_area_on_it():

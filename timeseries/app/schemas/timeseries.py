@@ -188,7 +188,11 @@ class TimeseriesResponse(BaseModel):
         description="Area of the selected area overlapping the dataset, in square meters",
     )
     n_cells: int = Field(
-        ..., description="Number of dataset cells the selected area selects"
+        ...,
+        description=(
+            "Number of dataset cells the selected area selects, including cells"
+            " without data; a timestep's value skips the cells without data in it"
+        ),
     )
     summary_stats: list[SummaryStat]
     series: list[Series]

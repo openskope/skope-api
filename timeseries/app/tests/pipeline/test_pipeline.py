@@ -16,7 +16,8 @@ from dataclasses import replace
 import httpx
 import pytest
 from pyproj import Geod
-from shapely.geometry import box as shapely_box
+from shapely import segmentize
+from shapely.geometry import LinearRing, box as shapely_box
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
@@ -478,10 +479,10 @@ def test_extract_accepts_narrow_parts_split_at_dateline(dateline_pipeline_client
     result = job["result"]
     assert result["n_cells"] == 2
     assert result["series"][0]["values"] == [179.5]
-    one_cell, _ = Geod(ellps="WGS84").geometry_area_perimeter(
-        shapely_box(179, 0, 180, 1)
+    one_cell = _straight_edged_ring_area(
+        Geod(ellps="WGS84"), shapely_box(179, 0, 180, 1).exterior.coords
     )
-    assert result["area"] == pytest.approx(2 * abs(one_cell))
+    assert result["area"] == pytest.approx(2 * abs(one_cell), rel=1e-6)
 
 
 def test_extract_enforces_clipped_window_limit_before_reservation(window_limit_client):
@@ -560,10 +561,20 @@ def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client, monke
     assert validate.call_args.args[0] is coverage.call_args.args[0]
     assert result["n_cells"] == 2
     assert result["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
+    # Edges straight in longitude and latitude: short enough geodesics follow them.
     overlap, _ = Geod(ellps="WGS84").geometry_area_perimeter(
-        shapely_box(-119.6, 41.0, -118.0, 42.0)
+        segmentize(shapely_box(-119.6, 41.0, -118.0, 42.0), 1e-4)
     )
-    assert result["area"] == pytest.approx(abs(overlap), rel=1e-9)
+    assert result["area"] == pytest.approx(abs(overlap), rel=1e-6)
+
+
+def _straight_edged_ring_area(geod, ring):
+    """A ring's area with edges straight in longitude and latitude: the
+    geodesic area once the edges are short enough to follow them."""
+    area, _ = geod.polygon_area_perimeter(
+        *zip(*segmentize(LinearRing(ring), 1e-4).coords)
+    )
+    return area
 
 
 def test_extract_original_chaco_feature_collection(
@@ -591,11 +602,11 @@ def test_extract_original_chaco_feature_collection(
     expected_area = 0.0
     for feature in chaco_geometry["features"]:
         for shell, *holes in feature["geometry"]["coordinates"]:
-            shell_area, _ = geod.polygon_area_perimeter(*zip(*shell))
-            hole_areas = [geod.polygon_area_perimeter(*zip(*ring))[0] for ring in holes]
+            shell_area = _straight_edged_ring_area(geod, shell)
+            hole_areas = [_straight_edged_ring_area(geod, ring) for ring in holes]
             expected_area += abs(shell_area) - sum(map(abs, hole_areas))
     # Allow floating-point accumulation differences between the ring sums.
-    assert result["area"] == pytest.approx(expected_area, rel=1e-9)
+    assert result["area"] == pytest.approx(expected_area, rel=1e-6)
 
 
 # ---------------------------------------------------------------------------
