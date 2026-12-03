@@ -1,4 +1,5 @@
 import logging
+import math
 from typing import Annotated, Union
 
 from pydantic import ConfigDict, Field
@@ -22,9 +23,41 @@ AreaGeometry = Annotated[
 
 class SkopeGeometry:
     @property
+    def geometries(self) -> list:
+        """The GeoJSON geometries the area holds."""
+        return [self]
+
+    @property
     def shapes(self) -> list[geom.base.BaseGeometry]:
         """Converts the GeoJSON Pydantic model into a list of Shapely geometries."""
-        return [geom.shape(self)]
+        return [geom.shape(geometry) for geometry in self.geometries]
+
+    def validate_coordinates(self) -> None:
+        """Raise unless every polygon has a ring and every position is a finite
+        longitude and latitude. Checked before any shape is built: a polygon
+        without rings, or a NaN or infinite coordinate, would break it."""
+        for geometry in self.geometries:
+            if geometry.type == "Point":
+                positions = [geometry.coordinates]
+            else:
+                polygons = (
+                    geometry.coordinates
+                    if geometry.type == "MultiPolygon"
+                    else [geometry.coordinates]
+                )
+                if not polygons or not all(polygons):
+                    raise ValueError(
+                        "Each polygon of the selected area needs at least one ring."
+                    )
+                positions = [p for rings in polygons for ring in rings for p in ring]
+            for position in positions:
+                if not all(math.isfinite(value) for value in position) or not (
+                    -180 <= position[0] <= 180 and -90 <= position[1] <= 90
+                ):
+                    raise ValueError(
+                        "Selected area coordinates must be finite, with longitude "
+                        "-180 to 180 and latitude -90 to 90."
+                    )
 
     def validate_complexity(self, max_shapes: int, max_coordinates: int) -> None:
         shapes = self.shapes
@@ -82,11 +115,13 @@ class SkopeFeatureModel(Feature[AreaGeometry, dict | None], SkopeGeometry):
     geometry: AreaGeometry  # a selected area needs a shape: not null
 
     @property
-    def shapes(self) -> list[geom.base.BaseGeometry]:
-        return [geom.shape(self.geometry)]
+    def geometries(self) -> list:
+        return [self.geometry]
 
 
 class SkopeFeatureCollectionModel(FeatureCollection[SkopeFeatureModel], SkopeGeometry):
+    features: list[SkopeFeatureModel] = Field(min_length=1)  # an area needs a shape
+
     @property
-    def shapes(self) -> list[geom.base.BaseGeometry]:
-        return [geom.shape(feature.geometry) for feature in self.features]
+    def geometries(self) -> list:
+        return [feature.geometry for feature in self.features]

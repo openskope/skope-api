@@ -1,4 +1,5 @@
 import logging
+import math
 import anyio
 from pathlib import Path
 
@@ -6,6 +7,8 @@ import httpx
 import sentry_sdk
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
@@ -139,6 +142,29 @@ async def job_contract_error_handler(request: Request, exc: JobContractError):
             if exc.code in {"CAPACITY_EXHAUSTED", "COORDINATION_UNAVAILABLE"}
             else None
         ),
+    )
+
+
+def _json_safe(value):
+    """`value` with NaN and infinities as strings. Python's JSON parser takes
+    them in a request body, but a response can't hold them."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(
+    request: Request, exc: RequestValidationError
+):
+    """FastAPI's 422, whose errors echo the input, made safe to serialize."""
+    return JSONResponse(
+        status_code=HTTP_422_UNPROCESSABLE_CONTENT,
+        content={"detail": _json_safe(jsonable_encoder(exc.errors()))},
     )
 
 

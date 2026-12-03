@@ -517,6 +517,27 @@ def test_extract_accepts_a_point_at_the_grid_corner(pipeline_client):
     assert job["result"]["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
 
 
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_a_non_finite_coordinate_is_a_422(pipeline_client, token):
+    # Python's JSON parser takes these tokens; the 422 that echoes them back
+    # must still serialize.
+    body = json.dumps(_extract_payload("test_annual", "0001", "0005")).replace(
+        "-121.0, 43.0]", f"{token}, 43.0]", 1
+    )
+
+    resp = pipeline_client.post(
+        EXTRACT_URL,
+        content=body,
+        headers={
+            "Idempotency-Key": uuid.uuid4().hex,
+            "Content-Type": "application/json",
+        },
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert "finite" in resp.json()["detail"][0]["msg"]
+
+
 def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client, monkeypatch):
     from unittest.mock import Mock
     from app.core import zonal_stats

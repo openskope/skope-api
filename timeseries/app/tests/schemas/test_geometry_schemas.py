@@ -101,6 +101,44 @@ def test_a_feature_without_a_point_or_polygon_is_not_a_selected_area(model, geom
         model(**body)
 
 
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"type": "Point", "coordinates": [float("nan"), 38.0]},
+        {"type": "Point", "coordinates": [-110.0, float("inf")]},
+        {"type": "Point", "coordinates": [-110.0, 38.0, float("nan")]},
+        {"type": "Point", "coordinates": [181.0, 38.0]},
+        {"type": "Polygon", "coordinates": [_box_coords(-113, 36, -111, 91)]},
+    ],
+    ids=["nan", "infinite", "nan-altitude", "longitude", "latitude"],
+)
+def test_coordinates_must_be_finite_longitudes_and_latitudes(geometry):
+    model = SkopePointModel if geometry["type"] == "Point" else SkopePolygonModel
+    with pytest.raises(ValueError, match="finite, with longitude"):
+        model(**geometry).validate_coordinates()
+
+
+@pytest.mark.parametrize(
+    "area",
+    [
+        SkopePolygonModel(type="Polygon", coordinates=[]),
+        SkopeMultiPolygonModel(type="MultiPolygon", coordinates=[]),
+        SkopeMultiPolygonModel(
+            type="MultiPolygon", coordinates=[[_box_coords(-113, 36, -111, 38)], []]
+        ),
+    ],
+    ids=["polygon", "multipolygon", "multipolygon-part"],
+)
+def test_a_polygon_needs_a_ring(area):
+    with pytest.raises(ValueError, match="at least one ring"):
+        area.validate_coordinates()
+
+
+def test_a_feature_collection_needs_a_feature():
+    with pytest.raises(ValidationError, match="at least 1 item"):
+        SkopeFeatureCollectionModel(type="FeatureCollection", features=[])
+
+
 def test_a_point_has_the_same_shape_bare_or_in_a_feature():
     point = {"type": "Point", "coordinates": [-102.0, 37.0]}
 
