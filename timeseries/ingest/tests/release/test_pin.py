@@ -16,8 +16,8 @@ OTHER = """\
   # Another dataset, left alone.
   - dataset: other
     release_id: other-r-2026.01.01
-    declaration_digest: 1111111111111111111111111111111111111111111111111111111111111111
-    manifest_sha256: 2222222222222222222222222222222222222222222222222222222222222222
+    declaration_digest: "1111111111111111111111111111111111111111111111111111111111111111"
+    manifest_sha256: "2222222222222222222222222222222222222222222222222222222222222222"
 """
 PIN = f"""\
 # The release set staging serves.
@@ -76,7 +76,7 @@ def test_shows_the_edits_and_writes_nothing(release, tmp_path, capsys):
     assert pin(release, tmp_path) == 0
     out = capsys.readouterr().out
     assert f'+  - release_id: "{published.release_id}"' in out
-    assert f"+    manifest_sha256: {published.manifest_sha256}" in out
+    assert f"+  manifest_sha256: {published.manifest_sha256}" in out
     assert re.search(r'^\+\s+checksum: "1220', out, re.MULTILINE)
     assert "nothing written" in out
     assert snapshot(directory, pins) == before
@@ -95,16 +95,17 @@ def test_writes_the_ledger_pin_and_checksums(release, tmp_path, capsys):
     ]
 
     text = (pins / "staging.yml").read_text()
-    assert text.startswith("# The release set staging serves.") and text.endswith(OTHER)
-    assert "# Prototype, about to be replaced." in text
-    entries = yaml.safe_load(text)["releases"]
-    assert entries[0] == {
-        "dataset": "synth",
-        "release_id": published.release_id,
-        "declaration_digest": published.declaration_digest,
-        "manifest_sha256": published.manifest_sha256,
-    }
-    assert entries[1]["dataset"] == "other"
+    doc = yaml.safe_load(text)
+    assert doc["release_root"] == yaml.safe_load(PIN)["release_root"]
+    assert doc["releases"] == [
+        yaml.safe_load(OTHER)[0],
+        {
+            "dataset": "synth",
+            "release_id": published.release_id,
+            "declaration_digest": published.declaration_digest,
+            "manifest_sha256": published.manifest_sha256,
+        },
+    ]
 
     manifest = json.loads((published.path / "release-manifest.json").read_text())
     declared = {
@@ -173,25 +174,23 @@ def test_first_production_pin(release, tmp_path, capsys, annotated):
     assert pin(release, tmp_path, environment="prod") == 0
     preview = capsys.readouterr().out
     assert "deploy/releases/prod.yml" in preview
-    assert "+  - dataset: synth" in preview
+    assert "+- dataset: synth" in preview
     assert "nothing written" in preview
     assert snapshot(directory, pins, "prod") == before
 
     assert pin(release, tmp_path, "--write", environment="prod") == 0
     capsys.readouterr()
-    block = (
-        "  - dataset: synth\n"
-        f"    release_id: {published.release_id}\n"
-        f"    declaration_digest: {published.declaration_digest}\n"
-        f"    manifest_sha256: {published.manifest_sha256}\n"
-    )
-    header = "releases: []  # first approval\n" if annotated else "releases: []\n"
-    assert path.read_text() == original.replace(
-        header, header.replace(" []", "") + block
-    )
     expected = yaml.safe_load(original)
-    expected["releases"] = yaml.safe_load(block)
+    expected["releases"] = [
+        {
+            "dataset": "synth",
+            "release_id": published.release_id,
+            "declaration_digest": published.declaration_digest,
+            "manifest_sha256": published.manifest_sha256,
+        }
+    ]
     assert yaml.safe_load(path.read_text()) == expected
+    assert path.read_text() == yaml.safe_dump(expected, sort_keys=True)
 
     written = snapshot(directory, pins, "prod")
     assert pin(release, tmp_path, "--write", environment="prod") == 0
@@ -199,3 +198,36 @@ def test_first_production_pin(release, tmp_path, capsys, annotated):
         capsys.readouterr().out.strip() == "already pinned in prod: nothing to change"
     )
     assert snapshot(directory, pins, "prod") == written
+
+
+def test_second_dataset_preserves_first_pin_root_and_sibling(
+    release, temporal_dataset, tmp_path
+):
+    first, _, pins = release
+    path = pins / "staging.yml"
+    path.write_text(
+        "release_root: ../mounted/releases\nreleases: []\n"
+        "settings:\n  - dataset: another\n    owner: operations\n"
+    )
+    assert pin(release, tmp_path, "--write") == 0
+    before = yaml.safe_load(path.read_text())
+    directory = temporal_dataset(dataset_id="another", variables=("temperature",))
+    plan = plan_for(directory, release_id="another-r-2026.10.07")
+    second, _ = build_and_publish(plan, first.path.parent)
+    another = second, directory, pins
+    assert pin(another, tmp_path, "--write") == 0
+
+    expected = {
+        "dataset": "another",
+        "release_id": second.release_id,
+        "declaration_digest": second.declaration_digest,
+        "manifest_sha256": second.manifest_sha256,
+    }
+    written = path.read_bytes()
+    assert yaml.safe_load(written) == {
+        "release_root": "../mounted/releases",
+        "releases": [expected, *before["releases"]],
+        "settings": [{"dataset": "another", "owner": "operations"}],
+    }
+    assert pin(another, tmp_path, "--write") == 0
+    assert path.read_bytes() == written
