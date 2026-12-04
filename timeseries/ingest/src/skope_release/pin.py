@@ -156,9 +156,18 @@ def _pin_edit(path: Path, label: str, pin: dict, report: Report) -> FileEdit | N
     start = _find(
         lines, rf"(\s*)- dataset:\s*[\"']?{re.escape(pin['dataset'])}[\"']?\s*(#.*)?"
     )
-    if start is None:
+    if not entries or start is None:
         # A dataset not pinned yet goes at the end of the list.
-        at = end = len(lines)
+        at = len(lines)
+        if doc.get("releases") == []:
+            # Expand the empty flow sequence in place, keeping its inline comment.
+            for i, line in enumerate(lines):
+                header, changed = re.subn(r"^(releases:)[ \t]*\[[ \t]*\]", r"\1", line)
+                if changed:
+                    lines[i] = header
+                    at = i + 1
+                    break
+        end = at
         indent = "  "
         expected = [*entries, pin]
     else:

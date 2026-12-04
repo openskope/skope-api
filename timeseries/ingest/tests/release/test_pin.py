@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 import yaml
@@ -43,7 +44,7 @@ def release(temporal_dataset, tmp_path):
     return published, directory, pins
 
 
-def pin(release, tmp_path, *extra):
+def pin(release, tmp_path, *extra, environment="staging"):
     published, _, pins = release
     return main(
         [
@@ -52,7 +53,7 @@ def pin(release, tmp_path, *extra):
             "pin",
             str(published.path),
             "--env",
-            "staging",
+            environment,
             "--pins",
             str(pins),
             *extra,
@@ -60,11 +61,11 @@ def pin(release, tmp_path, *extra):
     )
 
 
-def snapshot(directory, pins):
+def snapshot(directory, pins, environment="staging"):
     files = [
         directory / "source-manifest.yml",
         directory / "releases.yml",
-        pins / "staging.yml",
+        pins / f"{environment}.yml",
     ]
     return {p.name: p.read_text() if p.exists() else None for p in files}
 
@@ -155,3 +156,46 @@ def test_a_dataset_not_pinned_yet_is_added(release, tmp_path):
     assert pin(release, tmp_path, "--write") == 0
     entries = yaml.safe_load((pins / "staging.yml").read_text())["releases"]
     assert [e["dataset"] for e in entries] == ["other", "synth"]
+
+
+@pytest.mark.parametrize("annotated", [False, True], ids=["production", "with-sibling"])
+def test_first_production_pin(release, tmp_path, capsys, annotated):
+    published, directory, pins = release
+    # Snapshot the initial production file so the regression survives a real promotion.
+    original = (Path(__file__).parent / "fixtures/empty-prod.yml").read_text()
+    if annotated:
+        original = original.replace("releases: []", "releases: []  # first approval")
+        original += "# Keep this block with its own key.\nsettings:\n  - dataset: synth  # unrelated entry\n    owner: 'operations'\n"
+    path = pins / "prod.yml"
+    path.write_text(original)
+    before = snapshot(directory, pins, "prod")
+
+    assert pin(release, tmp_path, environment="prod") == 0
+    preview = capsys.readouterr().out
+    assert "deploy/releases/prod.yml" in preview
+    assert "+  - dataset: synth" in preview
+    assert "nothing written" in preview
+    assert snapshot(directory, pins, "prod") == before
+
+    assert pin(release, tmp_path, "--write", environment="prod") == 0
+    capsys.readouterr()
+    block = (
+        "  - dataset: synth\n"
+        f"    release_id: {published.release_id}\n"
+        f"    declaration_digest: {published.declaration_digest}\n"
+        f"    manifest_sha256: {published.manifest_sha256}\n"
+    )
+    header = "releases: []  # first approval\n" if annotated else "releases: []\n"
+    assert path.read_text() == original.replace(
+        header, header.replace(" []", "") + block
+    )
+    expected = yaml.safe_load(original)
+    expected["releases"] = yaml.safe_load(block)
+    assert yaml.safe_load(path.read_text()) == expected
+
+    written = snapshot(directory, pins, "prod")
+    assert pin(release, tmp_path, "--write", environment="prod") == 0
+    assert (
+        capsys.readouterr().out.strip() == "already pinned in prod: nothing to change"
+    )
+    assert snapshot(directory, pins, "prod") == written
