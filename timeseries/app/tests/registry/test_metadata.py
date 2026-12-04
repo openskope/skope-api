@@ -1,4 +1,4 @@
-"""`/metadata` 1.0.0 (PROTO-001 to PROTO-004; APP-AT-005)."""
+"""`/metadata` 1.1.0 (PROTO-001 to PROTO-004; APP-AT-005)."""
 
 import json
 from pathlib import Path
@@ -73,7 +73,7 @@ def test_metadata_has_no_legacy_or_renderer_fields():
     )
     text = json.dumps(body)
 
-    assert body["schema_version"] == "1.0.0"
+    assert body["schema_version"] == "1.1.0"
     for legacy in ('"min"', '"max"', "wmsLayer", "timeseriesServiceUri", "colormap"):
         assert legacy not in text
 

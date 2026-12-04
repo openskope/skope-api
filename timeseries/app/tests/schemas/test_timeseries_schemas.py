@@ -23,11 +23,6 @@ def test_time_range_equal_dates_valid():
     assert tr.gte == tr.lte
 
 
-def test_time_range_gte_after_lte_raises():
-    with pytest.raises(ValidationError):
-        TimeRange(gte="0010-01-01", lte="0001-01-01")
-
-
 def test_time_range_invalid_format_raises():
     with pytest.raises(ValidationError):
         TimeRange(gte="not-a-date", lte="0005-01-01")

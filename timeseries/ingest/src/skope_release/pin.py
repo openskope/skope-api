@@ -8,9 +8,8 @@ Pinning a release means three edits, all with values its release manifest holds:
      build measured it.
 
 `plan_pin` works out each file's new text and changes nothing, so the caller can
-show the edits before `write_pin` applies them. Edits are made line by line, so
-comments and layout survive, and each one is checked by parsing the result
-against the document it is meant to produce.
+show the edits before `write_pin` applies them. Environment pins use canonical
+YAML. Ledger and source-manifest edits preserve their comments and layout.
 """
 
 from __future__ import annotations
@@ -148,38 +147,36 @@ def _pin_edit(path: Path, label: str, pin: dict, report: Report) -> FileEdit | N
         report.add("PIN-001", "pin file not found", path=label)
         return None
     before = path.read_text("utf-8")
-    doc = _load(before) or {}
-    entries = doc.get("releases") or []
-    if pin in entries:
+    try:
+        doc = _load(before)
+    except yaml.YAMLError as exc:
+        report.add("PIN-001", f"invalid pin YAML: {exc}", path=label)
         return None
-    lines = _with_newline(before).splitlines(keepends=True)
-    start = _find(
-        lines, rf"(\s*)- dataset:\s*[\"']?{re.escape(pin['dataset'])}[\"']?\s*(#.*)?"
-    )
-    if start is None:
-        # A dataset not pinned yet goes at the end of the list.
-        at = end = len(lines)
-        indent = "  "
-        expected = [*entries, pin]
-    else:
-        at, indent = start
-        end = _block_end(lines, at, len(indent))
-        expected = [pin if e.get("dataset") == pin["dataset"] else e for e in entries]
-    block = [
-        f"{indent}- dataset: {pin['dataset']}\n",
-        f"{indent}  release_id: {pin['release_id']}\n",
-        f"{indent}  declaration_digest: {pin['declaration_digest']}\n",
-        f"{indent}  manifest_sha256: {pin['manifest_sha256']}\n",
-    ]
-    after = "".join(lines[:at] + block + lines[end:])
-    rest = {k: v for k, v in doc.items() if k != "releases"}
-    _check(
-        after,
-        lambda new: new.get("releases") == expected
-        and {k: v for k, v in new.items() if k != "releases"} == rest,
-        label,
-        report,
-    )
+    if (
+        not isinstance(doc, dict)
+        or not isinstance(doc.get("release_root"), str)
+        or not doc["release_root"].strip()
+        or not isinstance(doc.get("releases"), list)
+    ):
+        report.add("PIN-001", "expected a release_root and a releases list", path=label)
+        return None
+    by_dataset = {}
+    for entry in doc["releases"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("dataset"), str):
+            report.add(
+                "PIN-001", "expected a dataset in each release entry", path=label
+            )
+            return None
+        dataset = entry["dataset"]
+        if dataset in by_dataset:
+            report.add("PIN-001", f"duplicate dataset {dataset}", path=label)
+            return None
+        by_dataset[dataset] = entry
+    by_dataset[pin["dataset"]] = pin
+    doc["releases"] = [by_dataset[key] for key in sorted(by_dataset)]
+    after = yaml.safe_dump(doc, sort_keys=True, allow_unicode=True)
+    if after == before:
+        return None
     return FileEdit(path, label, before, after)
 
 

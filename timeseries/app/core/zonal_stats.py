@@ -13,7 +13,7 @@ from typing import Callable, Iterator, Sequence
 from app.telemetry import log_event
 from app.config import get_settings
 from app.core.analysis import execute_analyze_request
-from app.core.spatial import calculate_spatial_coverage, resolve_spatial_window
+from app.core.spatial import SpatialSelection, calculate_spatial_coverage
 from app.exceptions import SelectedAreaPolygonIsTooLarge
 from app.schemas.timeseries import TimeseriesRequest, TimeseriesResponse
 
@@ -119,8 +119,7 @@ async def execute_timeseries_job(
     file_mapping: dict[str, list[int]],
     timestep_list: list[str],
     dataset_crs: str,
-    dataset_transform_array: list[float],
-    dataset_shape: Sequence[int],
+    selection: SpatialSelection,
     max_concurrency: int = 10,
 ) -> tuple[TimeseriesResponse, dict]:
     """Reads the area over `timestep_list` (the whole axis) into a base series,
@@ -129,12 +128,6 @@ async def execute_timeseries_job(
     if not uris:
         raise ValueError("No matching files found in the requested time range.")
 
-    selection = resolve_spatial_window(
-        request.selected_area.shapes,
-        dataset_transform_array,
-        dataset_crs,
-        dataset_shape,
-    )
     window = selection.window
     mask, n_cells, total_area = calculate_spatial_coverage(selection, dataset_crs)
     chunk_size = calculate_safe_chunk_size(

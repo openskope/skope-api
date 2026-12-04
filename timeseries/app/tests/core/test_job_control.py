@@ -36,6 +36,52 @@ async def test_concurrent_retries_share_one_reservation_at_capacity(store, prove
     assert (await reserve(workers[1], provenance)).created is False
 
 
+async def test_large_redis_result_is_preserved_without_reading_it_on_replay(
+    redis_job_store, provenance
+):
+    jobs = RecoverableJobs(redis_job_store)
+    job = (await reserve(jobs, provenance)).record
+    job_id = job["job_id"]
+    assert await jobs.claim(job_id, job["owner"])
+    values = [1.25] * 100_000
+    result = {
+        "dataset_id": "annual",
+        "variable_id": "ppt",
+        "series": [{"values": values}],
+    }
+    base = {"mean": values, "median": values}
+    assert await jobs.finish(
+        job_id, job["owner"], "SUCCESS", result=result, base_series=base
+    )
+    client = redis_job_store._client
+    assert await client.strlen(f"job:{job_id}") > 1_000_000
+
+    # Count actual bytes Redis sent to this client, including the small
+    # CLIENT INFO replies. A single payload read would exceed the bound.
+    before = await client.client_info()
+    lookup = await jobs.lookup(job_id, "payload")
+    replay = await reserve(jobs, provenance)
+    after = await client.client_info()
+    assert after["id"] == before["id"]
+    assert int(after["tot-net-out"]) - int(before["tot-net-out"]) < 16_384
+    assert lookup == replay
+    assert not replay.created
+    assert replay.record["owner"] == job["owner"]
+    stored = await jobs.get(job_id)
+    assert stored["result"] == result
+    assert stored["base_series"] == base
+
+
+async def test_new_reservation_clears_an_orphaned_payload(store, provenance):
+    jobs = RecoverableJobs(store)
+    job_id = submission_id("same")
+    await store.update_job(job_id, {"status": "SUCCESS"})
+    assert await jobs.lookup(job_id, "payload") is None
+    assert await store.get_job_status(job_id) == {"status": "SUCCESS"}
+    assert (await reserve(jobs, provenance)).created
+    assert await store.get_job_status(job_id) is None
+
+
 async def test_conflicting_payload_is_rejected_without_claiming_capacity(
     store, provenance
 ):
@@ -100,6 +146,111 @@ async def test_abandoned_running_job_cannot_publish_late_results(store, provenan
     assert (await jobs.get(job["job_id"]))["error_code"] == "WORKER_LOST"
 
 
+@pytest.mark.parametrize(
+    "boundary,offset,status,error_code",
+    [
+        ("deadline", -0.001, "SUCCESS", None),
+        ("deadline", 0, "TIMED_OUT", "PROCESSING_TIMEOUT"),
+        ("deadline", 0.001, "TIMED_OUT", "PROCESSING_TIMEOUT"),
+        ("lease", -0.001, "TIMED_OUT", "PROCESSING_TIMEOUT"),
+        ("lease", 0, "FAILED", "WORKER_LOST"),
+        ("lease", 0.001, "FAILED", "WORKER_LOST"),
+    ],
+)
+async def test_success_publication_boundaries(
+    store, provenance, monkeypatch, boundary, offset, status, error_code
+):
+    jobs = RecoverableJobs(store)
+    job = (await reserve(jobs, provenance)).record
+    job_id, owner = job["job_id"], job["owner"]
+    deadline = await jobs.claim(job_id, owner)
+    lease = deadline + jobs.settings.extraction_recovery_grace_seconds
+    now = (deadline if boundary == "deadline" else lease) + offset
+    monkeypatch.setattr(time, "time", lambda: now)
+    result = {
+        "dataset_id": provenance.dataset_id,
+        "variable_id": provenance.variable_id,
+    }
+    base = {"timesteps": ["0001"], "mean": [1], "median": [1]}
+    recorded = await jobs.finish(
+        job_id, owner, "SUCCESS", result=result, base_series=base
+    )
+
+    record = await jobs.get(job_id)
+    assert recorded == (status == "SUCCESS")
+    assert record["status"] == status
+    assert record.get("error_code") == error_code
+    assert record["lifecycle"]["finished_at"] == now
+    if recorded:
+        assert record["result"] == result
+        assert record["base_series"] == base
+    else:
+        assert "result" not in record and "base_series" not in record
+        assert await store.get_job_status(job_id) is None
+    assert not (await reserve(jobs, provenance)).created
+    assert (await reserve(jobs, provenance, key="next")).created
+
+
+async def test_delayed_local_result_write_crosses_deadline(
+    fs_job_store, provenance, monkeypatch
+):
+    import os
+
+    jobs = RecoverableJobs(fs_job_store)
+    job = (await reserve(jobs, provenance)).record
+    job_id, owner = job["job_id"], job["owner"]
+    deadline = await jobs.claim(job_id, owner)
+    now = deadline - 1
+    monkeypatch.setattr(time, "time", lambda: now)
+    replace = os.replace
+
+    def delayed_replace(source, destination):
+        nonlocal now
+        replace(source, destination)
+        if destination.endswith(f"/{job_id}.json"):
+            now = deadline
+
+    monkeypatch.setattr(os, "replace", delayed_replace)
+    assert not await jobs.finish(job_id, owner, "SUCCESS", result={"late": True})
+    assert (await jobs.get(job_id))["error_code"] == "PROCESSING_TIMEOUT"
+    assert await fs_job_store.get_job_status(job_id) is None
+    assert (await reserve(jobs, provenance, key="next")).created
+
+
+async def test_delayed_redis_exec_crosses_processing_deadline(
+    redis_job_store, provenance, monkeypatch
+):
+    jobs = RecoverableJobs(redis_job_store)
+    job = (await jobs.reserve("delayed-exec", "payload", provenance, 1000)).record
+    job_id, owner = job["job_id"], job["owner"]
+    deadline = await jobs.claim(job_id, owner)
+    pipeline = redis_job_store._client.pipeline
+    delayed = False
+
+    def delayed_pipeline(*args, **kwargs):
+        pipe = pipeline(*args, **kwargs)
+        execute = pipe.execute
+
+        async def delayed_execute(*args, **kwargs):
+            nonlocal delayed
+            if not delayed:
+                delayed = True
+                remaining = deadline - time.time()
+                assert remaining > 0
+                await asyncio.sleep(remaining + 0.02)
+            return await execute(*args, **kwargs)
+
+        pipe.execute = delayed_execute
+        return pipe
+
+    monkeypatch.setattr(redis_job_store._client, "pipeline", delayed_pipeline)
+    assert not await jobs.finish(job_id, owner, "SUCCESS", result={"late": True})
+    assert delayed
+    assert (await jobs.get(job_id))["error_code"] == "PROCESSING_TIMEOUT"
+    assert await redis_job_store.get_job_status(job_id) is None
+    assert (await reserve(jobs, provenance, key="next")).created
+
+
 async def test_expired_key_is_a_tombstone_until_retention_ends(store, provenance):
     jobs = RecoverableJobs(store)
     job = (await reserve(jobs, provenance)).record
@@ -143,9 +294,9 @@ async def test_uncertain_reservation_reply_does_not_allow_another_dispatch(
     original = store.atomic_extraction
     lost = False
 
-    async def lose_reply(job_id, change):
+    async def lose_reply(job_id, change, **kwargs):
         nonlocal lost
-        result = await original(job_id, change)
+        result = await original(job_id, change, **kwargs)
         if getattr(result, "created", False) and not lost:
             lost = True
             raise ConnectionError("reservation committed, response lost")

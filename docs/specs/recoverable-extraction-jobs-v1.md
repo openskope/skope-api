@@ -37,6 +37,13 @@ fallback is for local development and tests, not shared multi-host deployment.
 accepted release identity and lifecycle metadata. Replays return the same ID,
 including for terminal jobs; they never schedule work again.
 
+For new jobs, each polygon must span less than 360 degrees of longitude.
+A narrow dateline crossing can be submitted as two polygon parts. After
+clipping to the dataset grid, the rectangular window enclosing all parts must
+fit within `max_window_cells` (default 250,000), including cells between
+disconnected parts. It must also fit in one band of a raster read. Either
+geometry refusal returns HTTP 422 before the submission key is reserved.
+
 A shared store transaction checks the key, checks deployment-wide admission and
 writes the pending record plus ownership lease. Redis uses `WATCH`/`MULTI` with
 bounded contention retries and an expiring owner key watched through commit;
@@ -58,7 +65,10 @@ Pending work has 10 seconds to start, followed by 5 seconds of recovery grace.
 At claim, `processing_deadline` becomes the actual start plus the requested
 processing budget (at most 20 seconds). Claim/store response time consumes that
 budget, and late computation or serialization cannot publish success merely
-because a cancellation callback was delayed. The running ownership lease ends five
+because a cancellation callback was delayed. A success transition reaching the
+store at or after the processing deadline, including a delayed publication, records
+`TIMED_OUT / PROCESSING_TIMEOUT` and discards the payload while the owner still
+holds its lease. The running ownership lease ends five
 seconds after that deadline. Any read or recovery attempt reconciles an expired
 lease to terminal `FAILED / WORKER_LOST`; admission also discards expired leases.
 A delayed worker cannot claim after its dispatch deadline, and a stale owner

@@ -43,22 +43,24 @@ the API from starting.
 
 ### Pin the release
 
-Each environment has one pin file, `deploy/releases/<env>.yml`:
+Each environment has one tool-owned pin file, `deploy/releases/<env>.yml`.
+The pin command writes canonical YAML with datasets sorted by ID. Keep operator
+instructions here and release-specific cautions beside the release ID in
+`timeseries/ingest/datasets/<dataset>/releases.yml`.
 
 ```yaml
 release_root: /srv/datasets/releases
 releases:
-  - dataset: paleocar_v3
-    release_id: paleocar_v3-r-2026.11.04
-    declaration_digest: ebb5bb56…
-    manifest_sha256: 899b8be2…
+- dataset: paleocar_v3
+  declaration_digest: ebb5bb56…
+  manifest_sha256: 899b8be2…
+  release_id: paleocar_v3-r-2026.11.04
 ```
 
-- **`release_root`:** the single local directory every pinned release sits
-  under, as a resolved physical path. A release built somewhere else has to be
-  copied there first. The API and TiTiler mounts are derived from this value,
-  so it is the only place the root is configured. Object storage is not
-  supported yet (TXN-012).
+- **`release_root`** is the local directory containing all pinned releases.
+  Relative paths resolve against the repository root. The API and TiTiler
+  mount the resolved directory read-only at `/releases`. Object storage
+  support is tracked in TXN-012.
 - **`release_id`:** the release's directory name under the root.
 - **`declaration_digest`:** the manifest's `declaration.digest` (or
   `declaration_digest` in `overview.yml`).
@@ -74,12 +76,11 @@ copied by hand. Run it where the release is, or anywhere with a copy of its
 make release-pin MANIFEST=<release_root>/<release_id>/release-manifest.json PIN_ENV=staging
 ```
 
-It changes nothing; it prints, as a diff, the three edits it would make:
+The preview shows any changes to these three files:
 
 - the ledger entry in `timeseries/ingest/datasets/<dataset>/releases.yml`;
-- the dataset's entry in `deploy/releases/<PIN_ENV>.yml`, replaced or added,
-  leaving every other entry and comment alone (delete a comment that no longer
-  applies, such as one describing the old release);
+- the environment pin in `deploy/releases/<PIN_ENV>.yml`, with the configured
+  `release_root` and the other datasets’ release selections preserved;
 - a `checksum` under the `uri` of each source declared without one, as the
   build measured it, and for a prepared source under each input and the
   output. This leaves the declaration digest unchanged.
@@ -90,6 +91,12 @@ the source manifest no longer lists the release's variables. Read the diff, then
 run the same command with `WRITE=1` to apply it, and review `git diff` before
 committing. To pin several releases in one change, run it once per manifest;
 each run adds to the files the previous one wrote.
+
+Copy each pinned release to the environment’s release root before deploying.
+Deployment verifies release metadata before starting the services. Use
+`FULL_VERIFICATION=1` to hash every pinned file. An empty production pin
+records that no release is approved and prevents startup until the first
+promotion.
 
 Rules:
 

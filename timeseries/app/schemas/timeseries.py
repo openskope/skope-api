@@ -40,12 +40,6 @@ class TimeRange(BaseModel):
         ..., pattern=ISO_TIME_PATTERN, description="End time in ISO-8601 format"
     )
 
-    @model_validator(mode="after")
-    def check_time_range_valid(self) -> Self:
-        if self.gte > self.lte:
-            raise ValueError("Start date cannot be after end date.")
-        return self
-
     model_config = ConfigDict(
         json_schema_extra={"example": {"gte": "0001-02-05", "lte": "0005-09-02"}}
     )

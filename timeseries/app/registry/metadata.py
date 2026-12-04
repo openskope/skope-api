@@ -1,4 +1,4 @@
-"""The `/metadata` response, schema 1.0.0 (release consumption spec Section 5).
+"""The `/metadata` response, schema 1.1.0 (release consumption spec Section 5).
 
 A deterministic projection of the app registry and the display files
 (PROTO-001): datasets and variables sorted by their display `order`, then by
@@ -6,12 +6,13 @@ identifier (DISP-005). Rendering fields come only from the display entry
 (PROTO-003); there are no `min`/`max` fields.
 
 The response's JSON Schema (PROTO-002) is generated from `MetadataResponse`
-and committed as `schemas/metadata-1.0.0.schema.json`. Regenerate it after a
+and committed as `schemas/metadata-1.1.0.schema.json`. Regenerate it after a
 deliberate change to the response with:
 
     python -m app.registry.metadata
 """
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -31,7 +32,7 @@ from app.registry.models import (
     OverviewUncertainty,
 )
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.1.0"
 SCHEMA_PATH = (
     Path(__file__).parent / "schemas" / f"metadata-{SCHEMA_VERSION}.schema.json"
 )
@@ -51,6 +52,7 @@ class Display(Out):
 
 
 class Variable(Out):
+    tile_url_template: str
     id: str
     title: str
     description: str
@@ -109,7 +111,7 @@ class Dataset(Out):
 
 
 class MetadataResponse(Out):
-    schema_version: Literal["1.0.0"] = SCHEMA_VERSION
+    schema_version: Literal["1.1.0"] = SCHEMA_VERSION
     datasets: list[Dataset]
 
 
@@ -172,6 +174,10 @@ def _sorted(entries: dict, order_of) -> list:
     return sorted(entries, key=lambda key: (order_of(key), key))
 
 
+def tile_template(revision: str) -> str:
+    return f"/tiles/{revision}/{{timestep}}/{{z}}/{{x}}/{{y}}"
+
+
 def build_metadata(
     registry: AppRegistry, preferences: DisplayPreferences, palettes: Palettes
 ) -> MetadataResponse:
@@ -197,9 +203,34 @@ def build_metadata(
                     str(k): (display.labels or {}).get(k, meaning)
                     for k, meaning in sorted(variable.categories.items())
                 }
+            legend = Display(
+                type="categorical" if categorical else "continuous",
+                palette=display.palette,
+                colors=list(palettes[display.palette].colors),
+                range=display.range,
+                ticks=(
+                    display.ticks
+                    if display.ticks is not None
+                    else preferences.defaults.ticks
+                ),
+                note=display.note,
+            )
+            identity = [
+                dataset_id,
+                variable_id,
+                overview.release_id,
+                overview.declaration_digest,
+                variable.unit,
+                labels,
+                legend.model_dump(mode="json"),
+            ]
+            revision = hashlib.sha256(
+                json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
             variables.append(
                 Variable(
                     id=variable_id,
+                    tile_url_template=tile_template(revision),
                     title=variable.title,
                     description=variable.description,
                     unit=variable.unit,
@@ -207,18 +238,7 @@ def build_metadata(
                     categories=categories,
                     labels=labels,
                     order=display.order,
-                    display=Display(
-                        type="categorical" if categorical else "continuous",
-                        palette=display.palette,
-                        colors=list(palettes[display.palette].colors),
-                        range=display.range,
-                        ticks=(
-                            display.ticks
-                            if display.ticks is not None
-                            else preferences.defaults.ticks
-                        ),
-                        note=display.note,
-                    ),
+                    display=legend,
                 )
             )
         map_view = None

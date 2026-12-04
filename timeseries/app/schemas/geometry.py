@@ -3,7 +3,7 @@ from typing import Annotated, Union
 
 from pydantic import ConfigDict, Field
 from geojson_pydantic import Feature, FeatureCollection, MultiPolygon, Point, Polygon
-from shapely import geometry as geom, get_num_coordinates
+from shapely import geometry as geom, get_num_coordinates, get_parts
 from shapely.validation import explain_validity
 
 from app.config import get_settings
@@ -50,6 +50,18 @@ class SkopeGeometry:
                     f"({explain_validity(shape).lower()}): an outline must not "
                     "cross itself. Redraw it or fix the file."
                 )
+
+            # Check each polygon before projection or clipping. Separate pieces
+            # on opposite sides of the dateline can have full-width joint bounds.
+            for part in get_parts(shape):
+                if isinstance(part, geom.Polygon):
+                    west, _, east, _ = part.bounds
+                    if east - west >= 360:
+                        raise SelectedAreaPolygonIsNotValid(
+                            "A polygon ring spans 360 degrees of longitude. "
+                            "For a narrow area crossing the dateline, split the "
+                            "polygon at the dateline and submit the separate parts."
+                        )
 
 
 class SkopePointModel(Point, SkopeGeometry):

@@ -4,7 +4,7 @@ import anyio
 from fastapi import HTTPException
 
 from app.telemetry import data_quality_fields, log_event
-from app.registry.compose import ServedRelease
+from app.core.spatial import SpatialSelection
 from app.schemas.timeseries import TimeseriesRequest
 from app.store.jobs import JobStore
 from app.core.zonal_stats import execute_timeseries_job
@@ -18,7 +18,8 @@ async def run_timeseries_pipeline_task(
     owner: str,
     payload: TimeseriesRequest,
     store: JobStore,
-    release: ServedRelease,
+    dataset_crs: str,
+    selection: SpatialSelection,
     file_mapping: dict[str, list[int]],
     timestep_list: list[str],
 ):
@@ -41,14 +42,12 @@ async def run_timeseries_pipeline_task(
         if remaining <= 0:
             raise TimeoutError
         with anyio.fail_after(remaining):
-            grid = release.overview.dataset.grid
             response, base_series = await execute_timeseries_job(
                 request=payload,
                 file_mapping=file_mapping,
                 timestep_list=timestep_list,
-                dataset_crs=grid.code,
-                dataset_transform_array=list(grid.transform),
-                dataset_shape=grid.shape,
+                dataset_crs=dataset_crs,
+                selection=selection,
             )
             fields = {
                 "result": response.model_dump(mode="json"),
