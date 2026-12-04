@@ -113,7 +113,7 @@ def _on_grid(offset: float, length: float, size: int) -> tuple[int, int]:
 def calculate_spatial_coverage(
     selection: SpatialSelection, dataset_crs: str
 ) -> tuple[np.ndarray, int, float]:
-    """Return the window's mask of selected cells, their count, and the area.
+    """Return the selected-cell mask, cell count, and clipped area in square metres.
 
     A point selects the cell it is in, or the edge cell for a point on the
     grid's east or south edge, which no cell's half-open extent holds.
@@ -166,6 +166,10 @@ def calculate_spatial_coverage(
         area, _ = crs.get_geod().geometry_area_perimeter(polygons)
         total_area = abs(area)
     else:
-        total_area = float(polygons.area)
+        x_axis, y_axis = crs.axis_info[:2]
+        square_metres_per_unit_area = (
+            x_axis.unit_conversion_factor * y_axis.unit_conversion_factor
+        )
+        total_area = polygons.area * square_metres_per_unit_area
 
     return mask, n_cells, total_area
