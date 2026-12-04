@@ -36,6 +36,52 @@ async def test_concurrent_retries_share_one_reservation_at_capacity(store, prove
     assert (await reserve(workers[1], provenance)).created is False
 
 
+async def test_large_redis_result_is_preserved_without_reading_it_on_replay(
+    redis_job_store, provenance
+):
+    jobs = RecoverableJobs(redis_job_store)
+    job = (await reserve(jobs, provenance)).record
+    job_id = job["job_id"]
+    assert await jobs.claim(job_id, job["owner"])
+    values = [1.25] * 100_000
+    result = {
+        "dataset_id": "annual",
+        "variable_id": "ppt",
+        "series": [{"values": values}],
+    }
+    base = {"mean": values, "median": values}
+    assert await jobs.finish(
+        job_id, job["owner"], "SUCCESS", result=result, base_series=base
+    )
+    client = redis_job_store._client
+    assert await client.strlen(f"job:{job_id}") > 1_000_000
+
+    # Count actual bytes Redis sent to this client, including the small
+    # CLIENT INFO replies. A single payload read would exceed the bound.
+    before = await client.client_info()
+    lookup = await jobs.lookup(job_id, "payload")
+    replay = await reserve(jobs, provenance)
+    after = await client.client_info()
+    assert after["id"] == before["id"]
+    assert int(after["tot-net-out"]) - int(before["tot-net-out"]) < 16_384
+    assert lookup == replay
+    assert not replay.created
+    assert replay.record["owner"] == job["owner"]
+    stored = await jobs.get(job_id)
+    assert stored["result"] == result
+    assert stored["base_series"] == base
+
+
+async def test_new_reservation_clears_an_orphaned_payload(store, provenance):
+    jobs = RecoverableJobs(store)
+    job_id = submission_id("same")
+    await store.update_job(job_id, {"status": "SUCCESS"})
+    assert await jobs.lookup(job_id, "payload") is None
+    assert await store.get_job_status(job_id) == {"status": "SUCCESS"}
+    assert (await reserve(jobs, provenance)).created
+    assert await store.get_job_status(job_id) is None
+
+
 async def test_conflicting_payload_is_rejected_without_claiming_capacity(
     store, provenance
 ):
@@ -248,9 +294,9 @@ async def test_uncertain_reservation_reply_does_not_allow_another_dispatch(
     original = store.atomic_extraction
     lost = False
 
-    async def lose_reply(job_id, change):
+    async def lose_reply(job_id, change, **kwargs):
         nonlocal lost
-        result = await original(job_id, change)
+        result = await original(job_id, change, **kwargs)
         if getattr(result, "created", False) and not lost:
             lost = True
             raise ConnectionError("reservation committed, response lost")

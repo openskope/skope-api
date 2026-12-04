@@ -79,10 +79,12 @@ class RecoverableJobs:
         self.store = store
         self.settings = get_settings()
 
-    async def _atomic(self, job_id, change):
+    async def _atomic(self, job_id, change, *, read_data=True):
         try:
             with anyio.fail_after(5):
-                return await self.store.atomic_extraction(job_id, change)
+                return await self.store.atomic_extraction(
+                    job_id, change, read_data=read_data
+                )
         except JobContractError:
             raise
         except Exception as exc:
@@ -138,7 +140,7 @@ class RecoverableJobs:
             self._check(meta, fingerprint, now)
             return Reservation(dict(meta), False)
 
-        return await self._atomic(job_id, change)
+        return await self._atomic(job_id, change, read_data=False)
 
     async def reserve(
         self, job_id, fingerprint, provenance: ExtractionProvenance, processing_ms
@@ -175,7 +177,7 @@ class RecoverableJobs:
             state["active"][job_id] = lease
             return Reservation(dict(meta), True)
 
-        return await self._atomic(job_id, change)
+        return await self._atomic(job_id, change, read_data=False)
 
     async def claim(self, job_id: str, owner: str) -> float | None:
         """Claim once and return the stored absolute processing deadline."""

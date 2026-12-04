@@ -40,8 +40,11 @@ class JobStore(ABC):
     async def get_job_status(self, job_id: str) -> dict | None: ...
 
     @abstractmethod
-    async def atomic_extraction(self, job_id: str, change: Callable[[dict], T]) -> T:
-        """Serialize ownership, admission and job data changes; callback must not do I/O."""
+    async def atomic_extraction(
+        self, job_id: str, change: Callable[[dict], T], *, read_data: bool = True
+    ) -> T:
+        """Serialize changes without callback I/O. With read_data=False, data is
+        absent unless the callback explicitly sets or clears it."""
         ...
 
     async def healthcheck(self) -> None:
@@ -97,7 +100,9 @@ class FileSystemJobStore(JobStore):
 
         return await anyio.to_thread.run_sync(_read)
 
-    async def atomic_extraction(self, job_id: str, change: Callable[[dict], T]) -> T:
+    async def atomic_extraction(
+        self, job_id: str, change: Callable[[dict], T], *, read_data: bool = True
+    ) -> T:
         _require_job_id(job_id)
         paths = {
             "data": f"{job_id}.json",
@@ -118,6 +123,7 @@ class FileSystemJobStore(JobStore):
             state = {
                 key: read(path, {} if key == "active" else None)
                 for key, path in paths.items()
+                if read_data or key != "data"
             }
             before = _snapshot(state)
             result = change(state)
@@ -125,7 +131,7 @@ class FileSystemJobStore(JobStore):
             # Write payload before publishing SUCCESS in metadata. These file
             # replacements are serialized, but are not a crash-atomic database.
             for key, name in paths.items():
-                if before[key] == after[key]:
+                if before.get(key) == after.get(key):
                     continue
                 path = os.path.join(self.directory, name)
                 if state[key] is None:
@@ -204,14 +210,17 @@ class RedisJobStore(JobStore):
             return None
         return json.loads(raw)
 
-    async def atomic_extraction(self, job_id: str, change: Callable[[dict], T]) -> T:
+    async def atomic_extraction(
+        self, job_id: str, change: Callable[[dict], T], *, read_data: bool = True
+    ) -> T:
         _require_job_id(job_id)
-        keys = [
-            f"submission:{job_id}",
-            f"job:{job_id}",
-            "extraction:admission",
-            f"extraction:lease:{job_id}",
-        ]
+        meta_key = f"submission:{job_id}"
+        active_key = "extraction:admission"
+        lease_key = f"extraction:lease:{job_id}"
+        data_key = f"job:{job_id}"
+        keys = [meta_key, active_key, lease_key]
+        if read_data:
+            keys.append(data_key)
         # WATCH/MULTI makes the idempotency check and capacity reservation one
         # transaction across API workers. No process-local lock is authoritative.
         deadline_elapsed = False
@@ -219,20 +228,18 @@ class RedisJobStore(JobStore):
             async with self._client.pipeline() as pipe:
                 try:
                     await pipe.watch(*keys)
-                    raw = await pipe.mget(keys)
+                    raw_meta, raw_active, owner, *data = await pipe.mget(keys)
                     state = {
-                        name: (
-                            json.loads(value)
-                            if value
-                            else ({} if name == "active" else None)
-                        )
-                        for name, value in zip(("meta", "data", "active"), raw[:3])
+                        "meta": json.loads(raw_meta) if raw_meta else None,
+                        "active": json.loads(raw_active) if raw_active else {},
                     }
+                    if read_data:
+                        state["data"] = json.loads(data[0]) if data[0] else None
                     original_meta = dict(state["meta"]) if state["meta"] else {}
                     # WATCH observes automatic expiry too. A lease that expires
                     # between the callback and EXEC must fence that commit.
                     state["lease_valid"] = bool(
-                        state["meta"] and raw[3] == state["meta"]["owner"]
+                        state["meta"] and owner == state["meta"]["owner"]
                     )
                     state["deadline_elapsed"] = deadline_elapsed
                     before = _snapshot(state)
@@ -247,7 +254,7 @@ class RedisJobStore(JobStore):
                         # WATCH the shorter processing deadline as well as the
                         # ownership lease. Expiry during EXEC preparation retries
                         # the transition, even if the owner is still live.
-                        fence = f"{keys[3]}:success:{meta['owner']}"
+                        fence = f"{lease_key}:success:{meta['owner']}"
                         await pipe.set(
                             fence, "1", nx=True, pxat=math.floor(deadline * 1000)
                         )
@@ -261,16 +268,16 @@ class RedisJobStore(JobStore):
                     for name, key, expires in [
                         (
                             "meta",
-                            keys[0],
+                            meta_key,
                             meta.get("key_expires_at", now + 2 * _JOB_TTL_SECONDS),
                         ),
                         (
                             "data",
-                            keys[1],
+                            data_key,
                             meta.get("expires_at", now + _JOB_TTL_SECONDS),
                         ),
                     ]:
-                        if before[name] == after[name]:
+                        if before.get(name) == after.get(name):
                             continue
                         if state[name] is None or expires <= now:
                             pipe.delete(key)
@@ -281,19 +288,19 @@ class RedisJobStore(JobStore):
                                 pxat=math.ceil(expires * 1000),
                             )
                     if before["active"] != after["active"]:
-                        pipe.set(keys[2], after["active"])
+                        pipe.set(active_key, after["active"])
                     if meta.get("status") in {"PENDING", "PROCESSING"}:
                         if (meta.get("owner"), meta.get("lease_expires_at")) != (
                             original_meta.get("owner"),
                             original_meta.get("lease_expires_at"),
                         ):
                             pipe.set(
-                                keys[3],
+                                lease_key,
                                 meta["owner"],
                                 pxat=math.ceil(meta["lease_expires_at"] * 1000),
                             )
-                    elif raw[3] is not None:
-                        pipe.delete(keys[3])
+                    elif owner is not None:
+                        pipe.delete(lease_key)
                     await pipe.execute()
                     return result
                 except WatchError:

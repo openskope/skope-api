@@ -706,7 +706,7 @@ async def test_job_lifecycle_keeps_private_release_provenance(
     written = []
     atomic = job_store.atomic_extraction
 
-    async def capture(job_id, change):
+    async def capture(job_id, change, **kwargs):
         def observed(state):
             result = change(state)
             meta = state["meta"]
@@ -723,7 +723,7 @@ async def test_job_lifecycle_keeps_private_release_provenance(
                 )
             return result
 
-        return await atomic(job_id, observed)
+        return await atomic(job_id, observed, **kwargs)
 
     monkeypatch.setattr(job_store, "atomic_extraction", capture)
     job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
