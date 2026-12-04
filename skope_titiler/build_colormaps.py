@@ -17,6 +17,8 @@ import numpy as np
 import rio_tiler
 import yaml
 
+from .palette_identity import colormap_name
+
 
 def _hex_to_rgb(h: str) -> tuple:
     h = h.lstrip("#")
@@ -68,5 +70,9 @@ with open(source) as f:
 
 for name, palette in palettes.items():
     build = {"ramp": _ramp, "set": _set}[palette["kind"]]
-    np.save(str(cmap_dir / f"{name}.npy"), build(palette["colors"], name))
+    table = build(palette["colors"], name)
+    identity = colormap_name(palette["kind"], palette["colors"])
+    np.save(cmap_dir / f"{identity}.npy", table)
+    # Keep names used by API instances running the previous release.
+    np.save(cmap_dir / f"{name}.npy", table)
 sys.exit(0)

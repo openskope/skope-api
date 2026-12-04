@@ -108,8 +108,51 @@ def test_tile_uses_the_display_palette_and_range(pipeline_client, monkeypatch, q
     response = pipeline_client.get(f"/tiles/test_annual/ppt/0001/0/0/0{query}")
 
     assert response.status_code == 200
-    assert captured["colormap"] == "skope-precip"
+    assert captured["colormap"] == pipeline_client.app.state.colormaps["skope-precip"]
     assert captured["rescale"] == "0,4.5"
+
+
+@pytest.mark.parametrize("change", ["release", "palette"])
+def test_tile_template_rollover(monkeypatch, tmp_path, job_store, change):
+    import rasterio
+    from app.palette_identity import colormap_name
+    from app.tests.pipeline.conftest import _cube, _serve_releases, PALETTES
+    from app.tests.release_builder import build_release
+
+    captured = _capture_tile(monkeypatch)
+    root = tmp_path / "releases"
+    release = build_release(root, "test_annual", {"ppt": _cube(2)})
+    palettes = PALETTES
+    previous_url = None
+    for generation in range(2):
+        if generation and change == "release":
+            release = build_release(
+                root, "test_annual", {"ppt": _cube(2) + 10}, date="2026.01.02"
+            )
+        if generation and change == "palette":
+            palettes = PALETTES.replace("#358C87", "#FF00FF")
+        with _serve_releases(
+            monkeypatch, tmp_path, job_store, root, [release], palettes=palettes
+        ) as client:
+            variable = client.get("/metadata").json()["datasets"][0]["variables"][0]
+            url = variable["tile_url_template"].format(timestep="0001", z=0, x=0, y=0)
+            if previous_url:
+                assert url != previous_url
+                captured.clear()
+                assert client.get(previous_url).status_code == 410
+                assert not captured
+            assert client.get(url).status_code == 200
+            with rasterio.open(captured["cog_path"]) as raster:
+                assert raster.read(captured["band"])[0, 0] == (
+                    11 if generation and change == "release" else 1
+                )
+            legend = variable["display"]
+            assert legend["colors"][-1] == (
+                "#FF00FF" if generation and change == "palette" else "#358C87"
+            )
+            assert captured["colormap"] == colormap_name("ramp", legend["colors"])
+            assert list(map(float, captured["rescale"].split(","))) == legend["range"]
+            previous_url = url
 
 
 # ---------------------------------------------------------------------------
@@ -1021,7 +1064,7 @@ def test_api_refuses_to_start_without_a_display_entry(tmp_path, monkeypatch):
 def test_metadata_serves_schema_1_0_0_in_display_order(pipeline_client):
     body = pipeline_client.get("/metadata").json()
 
-    assert body["schema_version"] == "1.0.0"
+    assert body["schema_version"] == "1.1.0"
     assert [d["id"] for d in body["datasets"]] == ["test_annual", "test_monthly"]
     monthly = body["datasets"][1]
     assert monthly["time"]["origin"] == "0001-01"

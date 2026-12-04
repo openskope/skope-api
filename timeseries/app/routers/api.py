@@ -15,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 from app.config import get_settings
 from app.telemetry import log_event
 from app.registry.compose import ServedRelease, normalize_key
-from app.registry.metadata import MetadataResponse
+from app.registry.metadata import MetadataResponse, tile_template
 from app.schemas.jobs import ExtractionJobRecord, ExtractionProvenance
 from app.schemas.timeseries import (
     JobStatus,
@@ -119,7 +119,7 @@ async def get_build_info():
 # Metadata
 @router.get("/metadata", response_model=MetadataResponse)
 async def get_global_index(request: Request):
-    """Every served dataset with its display settings, schema 1.0.0 (PROTO-001).
+    """Every served dataset with its display settings, schema 1.1.0 (PROTO-001).
 
     Built once at startup from the pinned releases and the display files.
     """
@@ -127,6 +127,20 @@ async def get_global_index(request: Request):
 
 
 # Tile streaming
+@router.get("/tiles/{revision}/{timestep}/{z}/{x}/{y}")
+async def get_revision_tile(
+    request: Request, revision: str, timestep: str, z: int, x: int, y: int
+) -> StreamingResponse:
+    variable = request.app.state.tile_variables.get(tile_template(revision))
+    if variable is None:
+        raise HTTPException(
+            410,
+            "Tile template expired. Refresh dataset metadata.",
+            headers={"Cache-Control": "no-store"},
+        )
+    return await get_map_tile(request, *variable, timestep, z, x, y)
+
+
 @router.get("/tiles/{dataset_id}/{variable_id}/{timestep}/{z}/{x}/{y}")
 async def get_map_tile(
     request: Request,
@@ -166,7 +180,7 @@ async def get_map_tile(
     display = app_state.display.variable(dataset_id, variable_id)
     rescale = None
     if display.range is not None:
-        rescale = ",".join(f"{endpoint:g}" for endpoint in display.range)
+        rescale = ",".join(str(endpoint) for endpoint in display.range)
 
     return await stream_tile(
         app_state=app_state,
@@ -175,7 +189,7 @@ async def get_map_tile(
         z=z,
         x=x,
         y=y,
-        colormap=display.palette,
+        colormap=app_state.colormaps[display.palette],
         rescale=rescale,
     )
 

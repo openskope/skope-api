@@ -238,7 +238,7 @@ rebuilds the TiTiler image, which the paired deployment does anyway.
 ## 5. `/metadata`
 
 - **PROTO-001:** `/metadata` MUST expose one response contract with
-  `schema_version = "1.0.0"`, versioned independently of the release overview
+  `schema_version = "1.1.0"`, versioned independently of the release overview
   and manifest. The response MUST be a deterministic projection of the app
   registry and the display files. The API and SKOPE UI MUST reject an
   unsupported major version and MUST NOT maintain a parallel legacy response
@@ -249,6 +249,11 @@ rebuilds the TiTiler image, which the paired deployment does anyway.
   the resolved palette colours, ticks, and category labels. The response MUST
   NOT contain separate `min` and `max` fields or renderer-specific authority
   fields. SKOPE UI MUST use the served range unchanged, applying no multiplier.
+- Each variable supplies an API-relative `tile_url_template` with
+  `{timestep}/{z}/{x}/{y}` placeholders. Its path identifies the pinned release,
+  variable, and resolved display settings. A retired template returns HTTP 410.
+  Clients refresh metadata and replace the raster source and legend together.
+  The dataset/variable tile route remains available for 1.0 clients.
 - **PROTO-004:** The API MUST compute a human-readable grid resolution label
   from the overview's grid transform and CRS; it is not curated text.
 
@@ -323,7 +328,7 @@ Per variable:
 | APP-AT-002 | Run the CI display-file checks on good and bad fixtures and prove they need no release data. | DISP-012 |
 | APP-AT-003 | Build the TiTiler and API images from one palettes commit; prove tiles use registered names, the API never requests colours from TiTiler, and deployment state records the commit. | DISP-011 |
 | APP-AT-004 | Compose a multi-release registry from a pin file; prove composition reads overviews once at startup and edits none, refuses duplicate dataset identifiers, refuses to serve on a manifest-digest, overview-checksum, ID, digest, or file-size mismatch, never reads the published catalog, and keeps an allowlist covering every pinned dataset and variable regardless of the display preferences. | PIN-001 through PIN-006 |
-| APP-AT-005 | Serve `/metadata` from the registry and display files; require `schema_version = "1.0.0"`, every outlined field, a computed resolution label, and rendering fields from the display entry; reject unsupported major versions on both sides; and prove no legacy response mode, route, or `min`/`max` field exists. | PROTO-001 through PROTO-004 |
+| APP-AT-005 | Serve `/metadata` from the registry and display files; require `schema_version = "1.1.0"`, every outlined field, a computed resolution label, and rendering fields from the display entry; reject unsupported major versions on both sides; and prove no legacy response mode, route, or `min`/`max` field exists. | PROTO-001 through PROTO-004 |
 | APP-AT-006 | For positive, nonzero-minimum, and negative-minimum variables, carry an exact physical display range from the display preferences through `/metadata` into SKOPE UI tile parameters and legend endpoints; reject percentage multipliers, hidden clipping, encoded-space reuse, and tile/legend disagreement; verify time-series values and summary statistics are unchanged by display choices. | DISP-003, DISP-004, PROTO-003 |
 | APP-AT-007 | Request tiles by canonical ISO key, including first, middle, and last timesteps; reject off-axis and between-step keys with 404 and malformed keys with 422; extract ranges that select a subset and that select nothing (422); require a timestep for every returned value; serve SRTM with the `static` key for tiles and extraction and render it in SKOPE UI without a slider or plot. | PROTO-005 through PROTO-009 |
 | APP-AT-008 | Serve a fixture variable with scale 10 and offset 0; prove tiles pass `unscale` and extracted values are physical. | PROTO-010 |

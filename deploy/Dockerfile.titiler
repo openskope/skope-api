@@ -11,6 +11,7 @@ WORKDIR /app
 COPY skope_titiler/ /app/skope_titiler/
 # Share the dependency-free middleware without maintaining a second copy.
 COPY timeseries/app/telemetry.py /app/skope_titiler/telemetry.py
+COPY timeseries/app/palette_identity.py /app/skope_titiler/palette_identity.py
 COPY deploy/display/palettes.yml /app/skope_titiler/palettes.yml
 
 RUN chmod -R a+rX /app/skope_titiler && python3 -m skope_titiler.build_colormaps

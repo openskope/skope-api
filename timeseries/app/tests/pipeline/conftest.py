@@ -54,9 +54,9 @@ skope-precip:
 """
 
 
-def write_display(tmp_path, monkeypatch, preferences=DISPLAY):
+def write_display(tmp_path, monkeypatch, preferences=DISPLAY, palettes=PALETTES):
     (tmp_path / "preferences.yml").write_text(preferences)
-    (tmp_path / "palettes.yml").write_text(PALETTES)
+    (tmp_path / "palettes.yml").write_text(palettes)
     monkeypatch.setattr(
         app.main.settings, "display_preferences_path", str(tmp_path / "preferences.yml")
     )
@@ -74,12 +74,18 @@ def job_store(tmp_path):
 
 @contextmanager
 def _serve_releases(
-    monkeypatch, tmp_path, job_store, root, releases, preferences=DISPLAY
+    monkeypatch,
+    tmp_path,
+    job_store,
+    root,
+    releases,
+    preferences=DISPLAY,
+    palettes=PALETTES,
 ):
     pin = write_pin(tmp_path / "releases.yml", root, releases)
     monkeypatch.setattr(app.main.settings, "release_pin_path", str(pin))
     monkeypatch.setattr(app.main.settings, "release_root", str(root))
-    write_display(tmp_path, monkeypatch, preferences)
+    write_display(tmp_path, monkeypatch, preferences, palettes)
 
     fastapi_app.dependency_overrides[get_job_store] = lambda: job_store
 

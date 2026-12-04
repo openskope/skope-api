@@ -129,10 +129,8 @@ def check():
         assert response.json()["series"][0]["values"] == [2, None, 4], response.text
 
         # Real API -> TiTiler -> one-band VRT reads, including an empty year.
-        import yaml
-
-        palettes = yaml.safe_load(Path("/code/config/display/palettes.yml").read_text())
-        stops = palettes["skope-precip"]["colors"]
+        variable = client.get("/metadata").json()["datasets"][0]["variables"][0]
+        stops = variable["display"]["colors"]
         for timestep, color in (
             ("0001", stops[0]),
             ("0002", stops[5]),
@@ -140,7 +138,9 @@ def check():
             ("0004", stops[10]),
             ("0005", stops[-1]),
         ):
-            response = client.get(f"/tiles/runtime_test/ppt/{timestep}/6/10/23")
+            response = client.get(
+                variable["tile_url_template"].format(timestep=timestep, z=6, x=10, y=23)
+            )
             response.raise_for_status()
             with MemoryFile(response.content) as memory, memory.open() as raster:
                 pixels = raster.read()
