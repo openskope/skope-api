@@ -74,27 +74,29 @@ class SkopeGeometry:
             )
 
     def validate_polygons(self) -> None:
-        """Raise if a polygon in the area is invalid. Whether the area overlaps
-        the dataset is checked on its grid, by `resolve_spatial_window`."""
-        for shape in self.shapes:
-            if not shape.is_valid:
+        """Raise if a polygon in the area is invalid. Each polygon of a
+        MultiPolygon is checked alone, as it would be in its own Feature: the
+        cells and the area come from the union of all of them, so parts may
+        overlap or share an edge. Whether the area overlaps the dataset is
+        checked on its grid, by `resolve_spatial_window`."""
+        for polygon in get_parts(self.shapes):
+            if not polygon.is_valid:
                 raise SelectedAreaPolygonIsNotValid(
                     "The selected area is not a valid polygon "
-                    f"({explain_validity(shape).lower()}): an outline must not "
+                    f"({explain_validity(polygon).lower()}): an outline must not "
                     "cross itself. Redraw it or fix the file."
                 )
 
             # Check each polygon before projection or clipping. Separate pieces
             # on opposite sides of the dateline can have full-width joint bounds.
-            for part in get_parts(shape):
-                if isinstance(part, geom.Polygon):
-                    west, _, east, _ = part.bounds
-                    if east - west >= 360:
-                        raise SelectedAreaPolygonIsNotValid(
-                            "A polygon ring spans 360 degrees of longitude. "
-                            "For a narrow area crossing the dateline, split the "
-                            "polygon at the dateline and submit the separate parts."
-                        )
+            if isinstance(polygon, geom.Polygon):
+                west, _, east, _ = polygon.bounds
+                if east - west >= 360:
+                    raise SelectedAreaPolygonIsNotValid(
+                        "A polygon ring spans 360 degrees of longitude. "
+                        "For a narrow area crossing the dateline, split the "
+                        "polygon at the dateline and submit the separate parts."
+                    )
 
 
 class SkopePointModel(Point, SkopeGeometry):

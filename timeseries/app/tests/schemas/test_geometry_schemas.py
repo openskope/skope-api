@@ -102,6 +102,31 @@ def test_a_feature_without_a_point_or_polygon_is_not_a_selected_area(model, geom
 
 
 @pytest.mark.parametrize(
+    "second",
+    [(-111, 36, -109, 38), (-112, 37, -110, 39)],
+    ids=["sharing-an-edge", "overlapping"],
+)
+def test_multipolygon_parts_may_share_an_edge_or_overlap(second):
+    # Invalid as one MultiPolygon, but each part is valid, as in its own Feature.
+    area = SkopeMultiPolygonModel(
+        type="MultiPolygon",
+        coordinates=[[_box_coords(-113, 36, -111, 38)], [_box_coords(*second)]],
+    )
+
+    area.validate_polygons()
+
+
+def test_a_multipolygon_part_that_crosses_itself_is_rejected():
+    area = SkopeMultiPolygonModel(
+        type="MultiPolygon",
+        coordinates=[[_box_coords(-113, 36, -111, 38)], [BOWTIE]],
+    )
+
+    with pytest.raises(SelectedAreaPolygonIsNotValid, match="cross itself"):
+        area.validate_polygons()
+
+
+@pytest.mark.parametrize(
     "geometry",
     [
         {"type": "Point", "coordinates": [float("nan"), 38.0]},

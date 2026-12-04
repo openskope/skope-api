@@ -55,6 +55,17 @@ def resolve_spatial_window(
     projected = shapely.transform(
         list(shapes), transformer.transform, interleaved=False
     )
+    # A MultiPolygon's parts may overlap or share an edge: each part is valid
+    # alone (validate_polygons), but the whole isn't, and the clip needs it to
+    # be. Their union covers the same ground.
+    projected = [
+        (
+            unary_union(shapely.get_parts(shape))
+            if isinstance(shape, MultiPolygon)
+            else shape
+        )
+        for shape in projected
+    ]
     clipped = []
     for source, overlap in zip(shapes, shapely.intersection(projected, grid)):
         if isinstance(source, Point):

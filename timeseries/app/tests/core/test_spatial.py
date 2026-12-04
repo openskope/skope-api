@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from pyproj import Geod
 from shapely import contains_xy, segmentize
+from shapely.ops import unary_union
 from shapely.geometry import MultiPolygon, Point, Polygon, box, mapping, shape
 
 from app.core.spatial import calculate_spatial_coverage, resolve_spatial_window
@@ -238,6 +239,26 @@ def test_polygon_contacts_leave_a_valid_selection_unchanged(combine_parts):
     np.testing.assert_array_equal(mask, expected_mask)
     assert n_cells == expected_count
     assert area == expected_area
+
+
+@pytest.mark.parametrize(
+    "second",
+    [box(3.0, 1.0, 5.0, 3.0), box(2.0, 2.0, 4.0, 4.0)],
+    ids=["edge", "overlap"],
+)
+def test_multipolygon_parts_may_share_an_edge_or_overlap(second):
+    # Valid part by part, not as a whole: the parts are merged before the clip,
+    # so they select the same cells and area as the same parts in Features.
+    parts = [box(1.0, 1.0, 3.0, 3.0), second]
+
+    window, mask, n_cells, area = _select([MultiPolygon(parts)])
+    expected = _select(parts)
+
+    assert window == expected[0]
+    np.testing.assert_array_equal(mask, expected[1])
+    assert n_cells == expected[2]
+    assert area == pytest.approx(expected[3], rel=1e-12)
+    assert area == pytest.approx(_geodesic_area(unary_union(parts)), rel=1e-6)
 
 
 def test_the_area_does_not_depend_on_where_the_vertices_fall():
