@@ -37,6 +37,13 @@ fallback is for local development and tests, not shared multi-host deployment.
 accepted release identity and lifecycle metadata. Replays return the same ID,
 including for terminal jobs; they never schedule work again.
 
+For new jobs, each polygon must span less than 360 degrees of longitude.
+A narrow dateline crossing can be submitted as two polygon parts. After
+clipping to the dataset grid, the rectangular window enclosing all parts must
+fit within `max_window_cells` (default 250,000), including cells between
+disconnected parts. It must also fit in one band of a raster read. Either
+geometry refusal returns HTTP 422 before the submission key is reserved.
+
 A shared store transaction checks the key, checks deployment-wide admission and
 writes the pending record plus ownership lease. Redis uses `WATCH`/`MULTI` with
 bounded contention retries and an expiring owner key watched through commit;

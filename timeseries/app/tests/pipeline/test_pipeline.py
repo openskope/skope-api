@@ -428,6 +428,81 @@ def test_extract_refuses_an_area_it_cannot_read(pipeline_client, area, message):
     assert message in resp.json()["detail"][0]["msg"]
 
 
+@pytest.mark.parametrize(
+    "wrapped", [False, True], ids=["polygon", "feature-collection"]
+)
+def test_extract_rejects_full_width_ring_before_reservation(
+    dateline_pipeline_client, wrapped
+):
+    area = _box(-180, 0, 180, 1)
+    if wrapped:
+        area = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {},
+                    "geometry": {
+                        "type": "MultiPolygon",
+                        "coordinates": [area["coordinates"]],
+                    },
+                }
+            ],
+        }
+    client = dateline_pipeline_client
+    headers = {"Idempotency-Key": uuid.uuid4().hex}
+    payload = _extract_payload("test_annual", "0001", "0001", selected_area=area)
+    response = client.post(EXTRACT_URL, json=payload, headers=headers)
+
+    assert response.status_code == 422
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "selected_area"]
+    assert "360 degrees of longitude" in error["msg"]
+    # The rejected submission did not bind the key or claim a slot.
+    payload["selected_area"] = _box(-180, 0, -179, 1)
+    assert client.post(EXTRACT_URL, json=payload, headers=headers).status_code == 202
+
+
+def test_extract_accepts_narrow_parts_split_at_dateline(dateline_pipeline_client):
+    area = {
+        "type": "MultiPolygon",
+        "coordinates": [
+            _box(-180, 0, -179, 1)["coordinates"],
+            _box(179, 0, 180, 1)["coordinates"],
+        ],
+    }
+    client = dateline_pipeline_client
+    job_id = _do_extract(client, "test_annual", "0001", "0001", selected_area=area)
+    job = _get_status(client, job_id)
+    assert job["status"] == "SUCCESS", job
+    result = job["result"]
+    assert result["n_cells"] == 2
+    assert result["series"][0]["values"] == [179.5]
+    one_cell, _ = Geod(ellps="WGS84").geometry_area_perimeter(
+        shapely_box(179, 0, 180, 1)
+    )
+    assert result["area"] == pytest.approx(2 * abs(one_cell))
+
+
+def test_extract_enforces_clipped_window_limit_before_reservation(window_limit_client):
+    client = window_limit_client
+    headers = {"Idempotency-Key": uuid.uuid4().hex}
+    # A full extra column exceeds the cap; clipping the west edge alone does not.
+    payload = _extract_payload(
+        "test_annual", "0001", "0001", selected_area=_box(-1, -500 / 64, 501 / 64, 0)
+    )
+    rejected = client.post(EXTRACT_URL, json=payload, headers=headers)
+    assert rejected.status_code == 422
+    assert "250500 cells, maximum allowed: 250000" in rejected.json()["detail"]
+
+    payload["selected_area"] = _box(-1, -500 / 64, 500 / 64, 0)
+    accepted = client.post(EXTRACT_URL, json=payload, headers=headers)
+    assert accepted.status_code == 202
+    result = _get_status(client, accepted.json()["job_id"])
+    assert result["status"] == "SUCCESS", result
+    assert result["result"]["n_cells"] == 250_000
+
+
 def test_extract_accepts_a_point_at_the_grid_corner(pipeline_client):
     point = {"type": "Point", "coordinates": [-118.0, 40.0]}
 

@@ -264,7 +264,10 @@ async def create_timeseries_job(
         payload.selected_area.shapes, grid.transform, grid.code, grid.shape
     )
     try:
-        validate_window_size(selection, settings.default_max_cells)
+        # Even a single band must fit the worker's read budget.
+        validate_window_size(
+            selection, min(settings.max_window_cells, settings.default_max_cells)
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 

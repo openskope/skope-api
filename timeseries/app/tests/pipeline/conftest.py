@@ -118,6 +118,29 @@ def pipeline_client(monkeypatch, tmp_path, job_store):
 
 
 @pytest.fixture
+def dateline_pipeline_client(monkeypatch, tmp_path, job_store):
+    root = tmp_path / "releases"
+    # One row around the world. The two cells at the seam contain 0 and 359.
+    cube = np.arange(360, dtype=np.float32).reshape(1, 1, 360)
+    release = build_release(
+        root, "test_annual", {"ppt": cube}, transform=(1, 0, -180, 0, -1, 1)
+    )
+    with _serve_releases(monkeypatch, tmp_path, job_store, root, [release]) as client:
+        yield client
+
+
+@pytest.fixture
+def window_limit_client(monkeypatch, tmp_path, job_store):
+    root = tmp_path / "releases"
+    cube = np.ones((1, 500, 501), dtype=np.uint8)
+    release = build_release(
+        root, "test_annual", {"ppt": cube}, transform=(1 / 64, 0, 0, 0, -1 / 64, 0)
+    )
+    with _serve_releases(monkeypatch, tmp_path, job_store, root, [release]) as client:
+        yield client
+
+
+@pytest.fixture
 def nodata_pipeline_client(monkeypatch, tmp_path, job_store):
     root = tmp_path / "releases"
     data = _cube(6)

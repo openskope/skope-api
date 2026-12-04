@@ -30,7 +30,8 @@ class Settings(BaseSettings):
     # Per-transfer limits, not a replacement for the extraction job deadline.
     raster_connect_timeout_seconds: int = Field(default=5, ge=1, le=20)
     raster_http_timeout_seconds: int = Field(default=15, ge=1, le=20)
-    default_max_cells: int = 1_000_000
+    max_window_cells: int = Field(default=250_000, ge=1)  # clipped spatial window
+    default_max_cells: int = 1_000_000  # cells across all bands in one raster read
     max_series_options: int = Field(default=10, ge=1, le=100)
     max_geometry_shapes: int = Field(default=100, ge=1, le=1_000)
     max_geometry_coordinates: int = Field(default=10_000, ge=4, le=1_000_000)
