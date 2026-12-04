@@ -442,7 +442,15 @@ def test_extract_accepts_a_point_at_the_grid_corner(pipeline_client):
     assert job["result"]["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
 
 
-def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client):
+def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client, monkeypatch):
+    from unittest.mock import Mock
+    from app.core import zonal_stats
+    from app.routers import api
+
+    validate = Mock(wraps=api.validate_window_size)
+    coverage = Mock(wraps=zonal_stats.calculate_spatial_coverage)
+    monkeypatch.setattr(api, "validate_window_size", validate)
+    monkeypatch.setattr(zonal_stats, "calculate_spatial_coverage", coverage)
     # The grid ends at -118: the area's cells on it are columns 3 and 4 of row 3.
     area = _box(-119.6, 41.0, -110.0, 42.0)
 
@@ -453,6 +461,7 @@ def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client):
 
     assert job["status"] == "SUCCESS", job
     result = job["result"]
+    assert validate.call_args.args[0] is coverage.call_args.args[0]
     assert result["n_cells"] == 2
     assert result["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
     overlap, _ = Geod(ellps="WGS84").geometry_area_perimeter(
@@ -915,6 +924,26 @@ def test_extract_range_that_selects_nothing_is_rejected(pipeline_client):
 
     assert resp.status_code == 422
     assert "selects no timesteps" in resp.json()["detail"]
+
+
+def test_extract_rejects_a_range_in_an_axis_gap(pipeline_client, monkeypatch):
+    from app.vendor.timeaxis import Axis
+
+    releases = pipeline_client.app.state.registry.releases
+    release = releases["test_annual"]
+    axis = Axis.enumerated(["0001", "0005"], "year")
+    monkeypatch.setitem(
+        releases,
+        "test_annual",
+        replace(release, layout=replace(release.layout, axis=axis)),
+    )
+    response = pipeline_client.post(
+        EXTRACT_URL,
+        json=_extract_payload("test_annual", "0002", "0004"),
+        headers={"Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert response.status_code == 422
+    assert "selects no timesteps" in response.json()["detail"]
 
 
 def test_extract_malformed_range_is_rejected(pipeline_client):

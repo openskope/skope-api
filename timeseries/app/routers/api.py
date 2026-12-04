@@ -1,3 +1,4 @@
+from bisect import bisect_left
 import logging
 import anyio
 from fastapi import (
@@ -82,7 +83,7 @@ def _with_normalized_ranges(payload, precision: str):
 
 def _check_windows(payload, release: ServedRelease) -> None:
     """422 when a moving window can't fit in the dataset's axis."""
-    count = len(release.axis.keys())
+    count = release.axis.count
     if isinstance(payload.transform, ZScoreMovingInterval):
         # Only the axis's last timestep has count - 1 before it.
         if payload.transform.width >= count:
@@ -271,19 +272,13 @@ async def create_timeseries_job(
     # rather than a failed job. No range means the whole axis.
     payload = _with_normalized_ranges(payload, release.axis.precision)
     keys = release.axis.keys()
-    time_range = payload.time_range or TimeRange(gte=keys[0], lte=keys[-1])
-    _, requested_timesteps = release.select(
-        payload.variable_id, time_range.gte, time_range.lte
-    )
-    if not requested_timesteps:
-        raise HTTPException(
-            status_code=422,
-            detail=f"The time range [{time_range.gte}, {time_range.lte}] selects no timesteps.",
-        )
-    # Read the whole axis whatever the range: the stored base series then serves
-    # any later range through /analyze, and windows and reference periods reach
-    # past the requested range.
-    file_mapping, timestep_list = release.select(payload.variable_id, keys[0], keys[-1])
+    if time_range := payload.time_range:
+        first = bisect_left(keys, time_range.gte)
+        if first == len(keys) or keys[first] > time_range.lte:
+            raise HTTPException(
+                status_code=422,
+                detail=f"The time range [{time_range.gte}, {time_range.lte}] selects no timesteps.",
+            )
 
     reservation = await jobs.reserve(
         job_id,
@@ -299,9 +294,10 @@ async def create_timeseries_job(
                 owner=reservation.record["owner"],
                 payload=payload,
                 store=store,
-                release=release,
-                file_mapping=file_mapping,
-                timestep_list=timestep_list,
+                dataset_crs=grid.code,
+                selection=selection,
+                file_mapping=release.full_axis_files(payload.variable_id),
+                timestep_list=list(keys),
             )
         except Exception as exc:
             # Keep the key bound to this terminal attempt; a retry must never

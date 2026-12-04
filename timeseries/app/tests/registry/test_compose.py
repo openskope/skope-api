@@ -91,26 +91,17 @@ def test_tile_keys_are_exact(root, annual):
         release.resolve("ppt", "0006")
 
 
-def test_selects_a_range_across_files_in_axis_order(root, annual):
+def test_full_axis_files_include_partial_final_chunk_in_axis_order(root, annual):
     release = verify_releases(_pin(root, annual), root).get("annual")
 
-    mapping, timesteps = release.select("ppt", "0002", "0005")
+    mapping = release.full_axis_files("ppt")
 
     base = root / annual.release_id / "cogs/ppt"
     assert list(mapping.items()) == [
-        (str(base / "annual--0001--0002.tif"), [2]),
+        (str(base / "annual--0001--0002.tif"), [1, 2]),
         (str(base / "annual--0003--0004.tif"), [1, 2]),
         (str(base / "annual--0005--0005.tif"), [1]),
     ]
-    assert timesteps == ["0002", "0003", "0004", "0005"]
-
-
-def test_range_bounds_may_be_finer_than_the_dataset(root, annual):
-    release = verify_releases(_pin(root, annual), root).get("annual")
-
-    _, timesteps = release.select("ppt", "0002-01-01", "0003-01-01T00:00:00Z")
-
-    assert timesteps == ["0002", "0003"]
 
 
 @pytest.mark.parametrize(

@@ -34,7 +34,9 @@ async def test_expired_claim_does_not_start_extraction(monkeypatch):
     monkeypatch.setattr(RecoverableJobs, "finish", finish)
     execute = AsyncMock()
     monkeypatch.setattr("app.core.timeseries_tasks.execute_timeseries_job", execute)
-    await run_timeseries_pipeline_task("job", "owner", payload(10), None, None, {}, [])
+    await run_timeseries_pipeline_task(
+        "job", "owner", payload(10), None, "EPSG:4326", None, {}, []
+    )
     execute.assert_not_called()
     assert finish.call_args.args[2] == "TIMED_OUT"
 
@@ -69,16 +71,21 @@ async def test_claim_reply_latency_consumes_processing_budget(
     monkeypatch.setattr(RecoverableJobs, "claim", delayed_claim)
     monkeypatch.setattr("app.core.timeseries_tasks.execute_timeseries_job", execute)
     await run_timeseries_pipeline_task(
-        "latency-job", job["owner"], payload(100), fs_job_store, release, {}, []
+        "latency-job",
+        job["owner"],
+        payload(100),
+        fs_job_store,
+        "EPSG:4326",
+        None,
+        {},
+        [],
     )
     assert completed == []
     assert (await jobs.get("latency-job"))["error_code"] == "PROCESSING_TIMEOUT"
 
 
 @pytest.mark.parametrize("stage", ["extraction", "serialization"])
-async def test_blocking_work_cannot_publish_success_after_deadline(
-    monkeypatch, served_registry, stage
-):
+async def test_blocking_work_cannot_publish_success_after_deadline(monkeypatch, stage):
     monkeypatch.setattr(
         RecoverableJobs,
         "claim",
@@ -99,14 +106,12 @@ async def test_blocking_work_cannot_publish_success_after_deadline(
 
     monkeypatch.setattr("app.core.timeseries_tasks.execute_timeseries_job", execute)
     await run_timeseries_pipeline_task(
-        "job", "owner", payload(10), None, served_registry.get("annual"), {}, []
+        "job", "owner", payload(10), None, "EPSG:4326", None, {}, []
     )
     assert finish.call_args.args[2] == "TIMED_OUT"
 
 
-async def test_completed_extraction_logs_base_and_output_completeness(
-    monkeypatch, served_registry
-):
+async def test_completed_extraction_logs_base_and_output_completeness(monkeypatch):
     monkeypatch.setattr(
         RecoverableJobs, "claim", AsyncMock(return_value=time.time() + 20)
     )
@@ -129,7 +134,8 @@ async def test_completed_extraction_logs_base_and_output_completeness(
         "owner",
         payload(20000),
         None,
-        served_registry.get("annual"),
+        "EPSG:4326",
+        None,
         {},
         ["a", "b"],
     )

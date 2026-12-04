@@ -15,6 +15,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from app.core.analysis import execute_analyze_request, summarize_series
+from app.core.spatial import resolve_spatial_window
 from app.core.zonal_stats import execute_timeseries_job
 from app.schemas.timeseries import (
     NoSmoother,
@@ -169,13 +170,15 @@ def _extract_request():
 
 
 async def _extract(path, timesteps):
+    request = _extract_request()
     return await execute_timeseries_job(
-        request=_extract_request(),
+        request=request,
         file_mapping={path: [1, 2, 3]},
         timestep_list=timesteps,
         dataset_crs="EPSG:4326",
-        dataset_transform_array=[1.0, 0.0, -110.0, 0.0, -1.0, 40.0],
-        dataset_shape=(4, 4),
+        selection=resolve_spatial_window(
+            request.selected_area.shapes, [1, 0, -110, 0, -1, 40], "EPSG:4326", (4, 4)
+        ),
     )
 
 
