@@ -24,6 +24,7 @@ from app.registry.compose import (
     verify_releases,
 )
 from app.registry.display import DisplayFileError, check_display, load_display
+from app.palette_identity import colormap_name
 from app.registry.metadata import build_metadata
 from app.store.jobs import cleanup_stale_jobs, create_job_store
 from app.routers import api
@@ -85,6 +86,15 @@ async def lifespan(app: FastAPI):
         app.state.metadata = build_metadata(
             app.state.registry, app.state.display, app.state.palettes
         )
+        app.state.tile_variables = {
+            variable.tile_url_template: (dataset.id, variable.id)
+            for dataset in app.state.metadata.datasets
+            for variable in dataset.variables
+        }
+        app.state.colormaps = {
+            name: colormap_name(palette.kind, palette.colors)
+            for name, palette in app.state.palettes.root.items()
+        }
         await job_store.healthcheck()
         app.state.client = async_client
         app.state.job_store = job_store

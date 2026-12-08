@@ -108,8 +108,51 @@ def test_tile_uses_the_display_palette_and_range(pipeline_client, monkeypatch, q
     response = pipeline_client.get(f"/tiles/test_annual/ppt/0001/0/0/0{query}")
 
     assert response.status_code == 200
-    assert captured["colormap"] == "skope-precip"
+    assert captured["colormap"] == pipeline_client.app.state.colormaps["skope-precip"]
     assert captured["rescale"] == "0,4.5"
+
+
+@pytest.mark.parametrize("change", ["release", "palette"])
+def test_tile_template_rollover(monkeypatch, tmp_path, job_store, change):
+    import rasterio
+    from app.palette_identity import colormap_name
+    from app.tests.pipeline.conftest import _cube, _serve_releases, PALETTES
+    from app.tests.release_builder import build_release
+
+    captured = _capture_tile(monkeypatch)
+    root = tmp_path / "releases"
+    release = build_release(root, "test_annual", {"ppt": _cube(2)})
+    palettes = PALETTES
+    previous_url = None
+    for generation in range(2):
+        if generation and change == "release":
+            release = build_release(
+                root, "test_annual", {"ppt": _cube(2) + 10}, date="2026.01.02"
+            )
+        if generation and change == "palette":
+            palettes = PALETTES.replace("#358C87", "#FF00FF")
+        with _serve_releases(
+            monkeypatch, tmp_path, job_store, root, [release], palettes=palettes
+        ) as client:
+            variable = client.get("/metadata").json()["datasets"][0]["variables"][0]
+            url = variable["tile_url_template"].format(timestep="0001", z=0, x=0, y=0)
+            if previous_url:
+                assert url != previous_url
+                captured.clear()
+                assert client.get(previous_url).status_code == 410
+                assert not captured
+            assert client.get(url).status_code == 200
+            with rasterio.open(captured["cog_path"]) as raster:
+                assert raster.read(captured["band"])[0, 0] == (
+                    11 if generation and change == "release" else 1
+                )
+            legend = variable["display"]
+            assert legend["colors"][-1] == (
+                "#FF00FF" if generation and change == "palette" else "#358C87"
+            )
+            assert captured["colormap"] == colormap_name("ramp", legend["colors"])
+            assert list(map(float, captured["rescale"].split(","))) == legend["range"]
+            previous_url = url
 
 
 # ---------------------------------------------------------------------------
@@ -385,6 +428,81 @@ def test_extract_refuses_an_area_it_cannot_read(pipeline_client, area, message):
     assert message in resp.json()["detail"][0]["msg"]
 
 
+@pytest.mark.parametrize(
+    "wrapped", [False, True], ids=["polygon", "feature-collection"]
+)
+def test_extract_rejects_full_width_ring_before_reservation(
+    dateline_pipeline_client, wrapped
+):
+    area = _box(-180, 0, 180, 1)
+    if wrapped:
+        area = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {},
+                    "geometry": {
+                        "type": "MultiPolygon",
+                        "coordinates": [area["coordinates"]],
+                    },
+                }
+            ],
+        }
+    client = dateline_pipeline_client
+    headers = {"Idempotency-Key": uuid.uuid4().hex}
+    payload = _extract_payload("test_annual", "0001", "0001", selected_area=area)
+    response = client.post(EXTRACT_URL, json=payload, headers=headers)
+
+    assert response.status_code == 422
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "selected_area"]
+    assert "360 degrees of longitude" in error["msg"]
+    # The rejected submission did not bind the key or claim a slot.
+    payload["selected_area"] = _box(-180, 0, -179, 1)
+    assert client.post(EXTRACT_URL, json=payload, headers=headers).status_code == 202
+
+
+def test_extract_accepts_narrow_parts_split_at_dateline(dateline_pipeline_client):
+    area = {
+        "type": "MultiPolygon",
+        "coordinates": [
+            _box(-180, 0, -179, 1)["coordinates"],
+            _box(179, 0, 180, 1)["coordinates"],
+        ],
+    }
+    client = dateline_pipeline_client
+    job_id = _do_extract(client, "test_annual", "0001", "0001", selected_area=area)
+    job = _get_status(client, job_id)
+    assert job["status"] == "SUCCESS", job
+    result = job["result"]
+    assert result["n_cells"] == 2
+    assert result["series"][0]["values"] == [179.5]
+    one_cell, _ = Geod(ellps="WGS84").geometry_area_perimeter(
+        shapely_box(179, 0, 180, 1)
+    )
+    assert result["area"] == pytest.approx(2 * abs(one_cell))
+
+
+def test_extract_enforces_clipped_window_limit_before_reservation(window_limit_client):
+    client = window_limit_client
+    headers = {"Idempotency-Key": uuid.uuid4().hex}
+    # A full extra column exceeds the cap; clipping the west edge alone does not.
+    payload = _extract_payload(
+        "test_annual", "0001", "0001", selected_area=_box(-1, -500 / 64, 501 / 64, 0)
+    )
+    rejected = client.post(EXTRACT_URL, json=payload, headers=headers)
+    assert rejected.status_code == 422
+    assert "250500 cells, maximum allowed: 250000" in rejected.json()["detail"]
+
+    payload["selected_area"] = _box(-1, -500 / 64, 500 / 64, 0)
+    accepted = client.post(EXTRACT_URL, json=payload, headers=headers)
+    assert accepted.status_code == 202
+    result = _get_status(client, accepted.json()["job_id"])
+    assert result["status"] == "SUCCESS", result
+    assert result["result"]["n_cells"] == 250_000
+
+
 def test_extract_accepts_a_point_at_the_grid_corner(pipeline_client):
     point = {"type": "Point", "coordinates": [-118.0, 40.0]}
 
@@ -399,7 +517,15 @@ def test_extract_accepts_a_point_at_the_grid_corner(pipeline_client):
     assert job["result"]["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
 
 
-def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client):
+def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client, monkeypatch):
+    from unittest.mock import Mock
+    from app.core import zonal_stats
+    from app.routers import api
+
+    validate = Mock(wraps=api.validate_window_size)
+    coverage = Mock(wraps=zonal_stats.calculate_spatial_coverage)
+    monkeypatch.setattr(api, "validate_window_size", validate)
+    monkeypatch.setattr(zonal_stats, "calculate_spatial_coverage", coverage)
     # The grid ends at -118: the area's cells on it are columns 3 and 4 of row 3.
     area = _box(-119.6, 41.0, -110.0, 42.0)
 
@@ -410,6 +536,7 @@ def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client):
 
     assert job["status"] == "SUCCESS", job
     result = job["result"]
+    assert validate.call_args.args[0] is coverage.call_args.args[0]
     assert result["n_cells"] == 2
     assert result["series"][0]["values"] == [1.0, 2.0, 3.0, 4.0, 5.0]
     overlap, _ = Geod(ellps="WGS84").geometry_area_perimeter(
@@ -551,34 +678,101 @@ def test_extract_reference_interval_can_lie_outside_its_range(pipeline_client):
     assert job["result"]["series"][0]["values"] == [5.0, 7.0]
 
 
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ({"method": "trailing", "width": 2}, [1.5, 2.5, None, None]),
+        ({"method": "centered", "width": 3}, [2.0, None, None, None]),
+    ],
+)
+def test_analyze_matches_fresh_smoothing_with_nodata(
+    nodata_pipeline_client, options, expected
+):
+    client = nodata_pipeline_client
+    analysis = {
+        "requested_series_options": [
+            {
+                "name": "smoothed",
+                "smoother": {"type": "MovingAverageSmoother", **options},
+            }
+        ]
+    }
+    fresh = _do_extract(client, "test_annual", "0002", "0005", **analysis)
+    initial = _do_extract(client, "test_annual", "0001", "0001")
+    response = client.post(
+        ANALYZE_URL,
+        json=_analyze_payload(
+            initial, time_range={"gte": "0002", "lte": "0005"}, **analysis
+        ),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == _get_status(client, fresh)["result"]
+    assert response.json()["series"][0]["values"] == expected
+
+
+def test_analyze_matches_fresh_external_reference_with_nodata(nodata_pipeline_client):
+    client = nodata_pipeline_client
+    transform = {
+        "type": "ZScoreFixedInterval",
+        "time_range": {"gte": "0001", "lte": "0002"},
+    }
+    fresh = _do_extract(client, "test_annual", "0003", "0005", transform=transform)
+    initial = _do_extract(client, "test_annual", "0006", "0006")
+    response = client.post(
+        ANALYZE_URL,
+        json=_analyze_payload(
+            initial, time_range={"gte": "0003", "lte": "0005"}, transform=transform
+        ),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == _get_status(client, fresh)["result"]
+    assert response.json()["series"][0]["values"] == [3.0, None, 7.0]
+
+
 # ---------------------------------------------------------------------------
-# Analyze pipeline — error cases (no raster I/O needed)
+# Analyze pipeline — error cases
 
 
-async def test_analyze_rejects_a_range_the_extraction_does_not_cover(
-    pipeline_client, job_store
+@pytest.mark.parametrize(
+    "timesteps",
+    [
+        ["0002", "0003", "0004", "0005"],
+        ["0001", "0002", "0004", "0005"],
+        ["0001", "0002", "0003", "0004", "0006"],
+    ],
+    ids=["missing-start", "missing-interior", "off-axis-substitution"],
+)
+async def test_analyze_requires_the_exact_release_axis(
+    pipeline_client, job_store, timesteps
 ):
     job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
     stored = await job_store.get_job_status(job_id)
-    stored["base_series"] = {
-        "timesteps": ["0002", "0003", "0004"],
-        "mean": [2.0, 3.0, 4.0],
-        "median": [2.0, 3.0, 4.0],
-    }
-    await job_store.update_job("short-job", stored)
+    values = [float(step) for step in timesteps]
+    stored["base_series"] = {"timesteps": timesteps, "mean": values, "median": values}
+    await job_store.update_job(job_id, stored)
 
-    covered = pipeline_client.post(
+    response = pipeline_client.post(
         ANALYZE_URL,
-        json=_analyze_payload("short-job", time_range={"gte": "0002", "lte": "0003"}),
-    )
-    uncovered = pipeline_client.post(
-        ANALYZE_URL,
-        json=_analyze_payload("short-job", time_range={"gte": "0001", "lte": "0005"}),
+        json=_analyze_payload(
+            job_id,
+            time_range={"gte": "0002", "lte": "0002"},
+            requested_series_options=[
+                {
+                    "name": "smoothed",
+                    "smoother": {
+                        "type": "MovingAverageSmoother",
+                        "method": "trailing",
+                        "width": 2,
+                    },
+                }
+            ],
+        ),
     )
 
-    assert covered.status_code == 200
-    # 410, not 422: the client extracts again rather than showing an error.
-    assert uncovered.status_code == 410
+    assert response.status_code == 410
+    assert response.json()["detail"]["code"] == "EXTRACTION_INCOMPATIBLE"
 
 
 async def test_job_lifecycle_keeps_private_release_provenance(
@@ -587,7 +781,7 @@ async def test_job_lifecycle_keeps_private_release_provenance(
     written = []
     atomic = job_store.atomic_extraction
 
-    async def capture(job_id, change):
+    async def capture(job_id, change, **kwargs):
         def observed(state):
             result = change(state)
             meta = state["meta"]
@@ -604,7 +798,7 @@ async def test_job_lifecycle_keeps_private_release_provenance(
                 )
             return result
 
-        return await atomic(job_id, observed)
+        return await atomic(job_id, observed, **kwargs)
 
     monkeypatch.setattr(job_store, "atomic_extraction", capture)
     job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
@@ -698,7 +892,7 @@ async def test_analyze_requires_a_supported_job_record(
             {
                 "transform": {
                     "type": "ZScoreFixedInterval",
-                    "time_range": {"gte": "0003", "lte": "0003"},
+                    "time_range": {"gte": "0003-01-01", "lte": "0003"},
                 }
             },
             "needs at least 2",
@@ -807,6 +1001,26 @@ def test_extract_range_that_selects_nothing_is_rejected(pipeline_client):
     assert "selects no timesteps" in resp.json()["detail"]
 
 
+def test_extract_rejects_a_range_in_an_axis_gap(pipeline_client, monkeypatch):
+    from app.vendor.timeaxis import Axis
+
+    releases = pipeline_client.app.state.registry.releases
+    release = releases["test_annual"]
+    axis = Axis.enumerated(["0001", "0005"], "year")
+    monkeypatch.setitem(
+        releases,
+        "test_annual",
+        replace(release, layout=replace(release.layout, axis=axis)),
+    )
+    response = pipeline_client.post(
+        EXTRACT_URL,
+        json=_extract_payload("test_annual", "0002", "0004"),
+        headers={"Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert response.status_code == 422
+    assert "selects no timesteps" in response.json()["detail"]
+
+
 def test_extract_malformed_range_is_rejected(pipeline_client):
     resp = pipeline_client.post(
         EXTRACT_URL,
@@ -820,15 +1034,17 @@ def test_extract_malformed_range_is_rejected(pipeline_client):
 @pytest.mark.parametrize("endpoint", ["extract", "analyze"])
 @pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize(
-    "dataset_id,lower,upper",
+    "dataset_id,lower,upper,message",
     [
-        ("test_annual", "0000", "0004"),
-        ("test_monthly", "0002-13", "0004-12"),
-        ("test_monthly", "0002-00-01", "0004-01-01"),
+        ("test_annual", "0000", "0004", "not a valid date"),
+        ("test_annual", "0004", "0002-01-01", "after end date"),
+        ("test_annual", "0002-01-02", "0004", "year-precision"),
+        ("test_monthly", "0002-13", "0004-12", "not a valid date"),
+        ("test_monthly", "0002-00-01", "0004-01-01", "not a valid date"),
     ],
 )
-def test_invalid_calendar_ranges_return_422(
-    pipeline_client, endpoint, reference, dataset_id, lower, upper
+def test_invalid_ranges_return_422(
+    pipeline_client, endpoint, reference, dataset_id, lower, upper, message
 ):
     invalid_range = {"gte": lower, "lte": upper}
     overrides = (
@@ -849,7 +1065,35 @@ def test_invalid_calendar_ranges_return_422(
     )
 
     assert response.status_code == 422, response.text
-    assert "not a valid date" in response.json()["detail"]
+    assert message in response.json()["detail"]
+
+
+@pytest.mark.parametrize("endpoint", ["extract", "analyze"])
+@pytest.mark.parametrize("start,end", [("0002-01-01", "0002"), ("0002", "0002-01-01")])
+def test_mixed_precision_output_and_reference_ranges(
+    pipeline_client, endpoint, start, end
+):
+    options = {
+        "time_range": {"gte": start, "lte": end},
+        "transform": {
+            "type": "ZScoreFixedInterval",
+            "time_range": {"gte": "0001-01-01", "lte": "0003"},
+        },
+    }
+    if endpoint == "extract":
+        job_id = _do_extract(pipeline_client, "test_annual", start, end, **options)
+        result = _get_status(pipeline_client, job_id)["result"]
+    else:
+        job_id = _do_extract(pipeline_client, "test_annual", "0001", "0005")
+        response = pipeline_client.post(
+            ANALYZE_URL, json=_analyze_payload(job_id, **options)
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+
+    assert result["series"][0]["timesteps"] == ["0002"]
+    assert result["series"][0]["values"] == [0.0]
+    assert result["transform"]["time_range"] == {"gte": "0001", "lte": "0003"}
 
 
 def test_extract_values_follow_the_axis_across_files(pipeline_client):
@@ -924,7 +1168,7 @@ def test_api_refuses_to_start_without_a_display_entry(tmp_path, monkeypatch):
 def test_metadata_serves_schema_1_0_0_in_display_order(pipeline_client):
     body = pipeline_client.get("/metadata").json()
 
-    assert body["schema_version"] == "1.0.0"
+    assert body["schema_version"] == "1.1.0"
     assert [d["id"] for d in body["datasets"]] == ["test_annual", "test_monthly"]
     monthly = body["datasets"][1]
     assert monthly["time"]["origin"] == "0001-01"

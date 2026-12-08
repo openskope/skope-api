@@ -69,6 +69,27 @@ def _geodesic_area(shape):
     return abs(area)
 
 
+@pytest.mark.parametrize(
+    "crs, west, north, cell_size, expected_m2",
+    [
+        ("EPSG:2263", 1_000_000, 200_000, 10, 100 * (1200 / 3937) ** 2),
+        ("EPSG:32618", 585_000, 4_510_000, 10, 100),
+        ("EPSG:4326", -74, 41, 0.01, _geodesic_area(box(-74, 40.99, -73.99, 41))),
+    ],
+    ids=["us-survey-feet", "metres", "geographic"],
+)
+def test_clipped_area_is_in_square_metres(crs, west, north, cell_size, expected_m2):
+    # The WGS84 request encloses the entire one-cell grid in each CRS.
+    transform = [cell_size, 0, west, 0, -cell_size, north]
+    selection = resolve_spatial_window([box(-75, 39, -72, 42)], transform, crs, (1, 1))
+
+    mask, n_cells, area = calculate_spatial_coverage(selection, crs)
+
+    assert mask.tolist() == [[True]]
+    assert n_cells == 1
+    assert area == pytest.approx(expected_m2, rel=1e-9)
+
+
 def _offsets(window):
     return (window.col_off, window.row_off, window.width, window.height)
 

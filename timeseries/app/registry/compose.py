@@ -96,25 +96,14 @@ class ServedRelease:
         relative, band = self.layout.resolve(variable_id, key)
         return str(self.path / relative), band
 
-    def select(
-        self, variable_id: str, lower: str, upper: str
-    ) -> tuple[dict[str, list[int]], list[str]]:
-        """COG paths with their bands, and the timesteps, in [lower, upper] (PROTO-007).
-
-        The bounds may be finer than the dataset's precision when the extra
-        components are the canonical start of the period ("0103-01-01" for a
-        yearly dataset). Files and bands come out in axis order.
-        """
-        lower = normalize_key(lower, self.axis.precision)
-        upper = normalize_key(upper, self.axis.precision)
-        indices = self.axis.select(lower, upper)
-        keys = self.axis.keys()
-        mapping: dict[str, list[int]] = {}
-        for index in indices:
-            chunk, band = self.layout.locate(index)
-            path = str(self.path / self.layout.cog_path(variable_id, chunk))
-            mapping.setdefault(path, []).append(band)
-        return mapping, [keys[i] for i in indices]
+    def full_axis_files(self, variable_id: str) -> dict[str, list[int]]:
+        """COG paths and one-based bands for extraction, in timestep order."""
+        mapping = {}
+        for chunk in range(self.layout.chunk_count):
+            first, last = self.layout.bounds(chunk)
+            path = self.path / self.layout.cog_path(variable_id, chunk)
+            mapping[str(path)] = list(range(1, last - first + 2))
+        return mapping
 
 
 @dataclass(frozen=True)

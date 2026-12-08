@@ -2,6 +2,7 @@
 # from (REL-006, spec §20.2). An ID is never reused; a bad release gets
 # `withdrawn: <reason>` instead of being removed.
 releases:
+  # Prototype: 2 of the 12 variables, provisional encoding. Not for production.
   - release_id: "paleocar_v3-r-2026.10.07"
     declaration_digest: "fa5b29a944289e7677f1bff46216a2222f20f5eb73d7237e9d453e0c2e1f059e"
   - release_id: "paleocar_v3-r-2026.11.04"

@@ -1,3 +1,4 @@
+from bisect import bisect_left
 import logging
 import anyio
 from fastapi import (
@@ -15,7 +16,7 @@ from pydantic import BaseModel, ValidationError
 from app.config import get_settings
 from app.telemetry import log_event
 from app.registry.compose import ServedRelease, normalize_key
-from app.registry.metadata import MetadataResponse
+from app.registry.metadata import MetadataResponse, tile_template
 from app.schemas.jobs import ExtractionJobRecord, ExtractionProvenance
 from app.schemas.timeseries import (
     JobStatus,
@@ -30,7 +31,7 @@ from app.schemas.timeseries import (
     ZScoreFixedInterval,
     ZScoreMovingInterval,
 )
-from app.vendor.timeaxis import MalformedTimestep, UnknownTimestep, parse_key
+from app.vendor.timeaxis import MalformedTimestep, UnknownTimestep
 from app.store.jobs import JobStore, get_job_store
 from app.core.validation import (
     validate_dataset_and_variable,
@@ -59,39 +60,15 @@ def _normalized(time_range: TimeRange | None, precision: str) -> TimeRange | Non
     if time_range is None:
         return None
     try:
-        return TimeRange(
-            gte=normalize_key(time_range.gte, precision),
-            lte=normalize_key(time_range.lte, precision),
-        )
+        start = normalize_key(time_range.gte, precision)
+        end = normalize_key(time_range.lte, precision)
     except MalformedTimestep as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-def _covers(
-    stored: list[str],
-    time_range: TimeRange | None,
-    release: ServedRelease,
-    precision: str,
-) -> bool:
-    """Whether a stored series holds every axis timestep in the range.
-
-    A stored series is a contiguous run of the axis, so its ends decide. A
-    stored series from a release at another precision covers nothing.
-    """
-    if release.axis.precision != precision:
-        return False
-    keys = release.axis.keys()
-    lo, hi = parse_key(keys[0], precision), parse_key(keys[-1], precision)
-    if time_range is not None:
-        lo = max(lo, parse_key(time_range.gte, precision))
-        hi = min(hi, parse_key(time_range.lte, precision))
-    if lo > hi:
-        # No axis timestep in the range: nothing to cover, and the analysis
-        # reports the empty range.
-        return True
-    return (
-        parse_key(stored[0], precision) <= lo and parse_key(stored[-1], precision) >= hi
-    )
+    if start > end:
+        raise HTTPException(
+            status_code=422, detail="Start date cannot be after end date."
+        )
+    return TimeRange(gte=start, lte=end)
 
 
 def _with_normalized_ranges(payload, precision: str):
@@ -106,7 +83,7 @@ def _with_normalized_ranges(payload, precision: str):
 
 def _check_windows(payload, release: ServedRelease) -> None:
     """422 when a moving window can't fit in the dataset's axis."""
-    count = len(release.axis.keys())
+    count = release.axis.count
     if isinstance(payload.transform, ZScoreMovingInterval):
         # Only the axis's last timestep has count - 1 before it.
         if payload.transform.width >= count:
@@ -143,7 +120,7 @@ async def get_build_info():
 # Metadata
 @router.get("/metadata", response_model=MetadataResponse)
 async def get_global_index(request: Request):
-    """Every served dataset with its display settings, schema 1.0.0 (PROTO-001).
+    """Every served dataset with its display settings, schema 1.1.0 (PROTO-001).
 
     Built once at startup from the pinned releases and the display files.
     """
@@ -151,6 +128,20 @@ async def get_global_index(request: Request):
 
 
 # Tile streaming
+@router.get("/tiles/{revision}/{timestep}/{z}/{x}/{y}")
+async def get_revision_tile(
+    request: Request, revision: str, timestep: str, z: int, x: int, y: int
+) -> StreamingResponse:
+    variable = request.app.state.tile_variables.get(tile_template(revision))
+    if variable is None:
+        raise HTTPException(
+            410,
+            "Tile template expired. Refresh dataset metadata.",
+            headers={"Cache-Control": "no-store"},
+        )
+    return await get_map_tile(request, *variable, timestep, z, x, y)
+
+
 @router.get("/tiles/{dataset_id}/{variable_id}/{timestep}/{z}/{x}/{y}")
 async def get_map_tile(
     request: Request,
@@ -190,7 +181,7 @@ async def get_map_tile(
     display = app_state.display.variable(dataset_id, variable_id)
     rescale = None
     if display.range is not None:
-        rescale = ",".join(f"{endpoint:g}" for endpoint in display.range)
+        rescale = ",".join(str(endpoint) for endpoint in display.range)
 
     return await stream_tile(
         app_state=app_state,
@@ -199,7 +190,7 @@ async def get_map_tile(
         z=z,
         x=x,
         y=y,
-        colormap=display.palette,
+        colormap=app_state.colormaps[display.palette],
         rescale=rescale,
     )
 
@@ -273,7 +264,10 @@ async def create_timeseries_job(
         payload.selected_area.shapes, grid.transform, grid.code, grid.shape
     )
     try:
-        validate_window_size(selection, settings.default_max_cells)
+        # Even a single band must fit the worker's read budget.
+        validate_window_size(
+            selection, min(settings.max_window_cells, settings.default_max_cells)
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -281,19 +275,13 @@ async def create_timeseries_job(
     # rather than a failed job. No range means the whole axis.
     payload = _with_normalized_ranges(payload, release.axis.precision)
     keys = release.axis.keys()
-    time_range = payload.time_range or TimeRange(gte=keys[0], lte=keys[-1])
-    _, requested_timesteps = release.select(
-        payload.variable_id, time_range.gte, time_range.lte
-    )
-    if not requested_timesteps:
-        raise HTTPException(
-            status_code=422,
-            detail=f"The time range [{time_range.gte}, {time_range.lte}] selects no timesteps.",
-        )
-    # Read the whole axis whatever the range: the stored base series then serves
-    # any later range through /analyze, and windows and reference periods reach
-    # past the requested range.
-    file_mapping, timestep_list = release.select(payload.variable_id, keys[0], keys[-1])
+    if time_range := payload.time_range:
+        first = bisect_left(keys, time_range.gte)
+        if first == len(keys) or keys[first] > time_range.lte:
+            raise HTTPException(
+                status_code=422,
+                detail=f"The time range [{time_range.gte}, {time_range.lte}] selects no timesteps.",
+            )
 
     reservation = await jobs.reserve(
         job_id,
@@ -309,9 +297,10 @@ async def create_timeseries_job(
                 owner=reservation.record["owner"],
                 payload=payload,
                 store=store,
-                release=release,
-                file_mapping=file_mapping,
-                timestep_list=timestep_list,
+                dataset_crs=grid.code,
+                selection=selection,
+                file_mapping=release.full_axis_files(payload.variable_id),
+                timestep_list=list(keys),
             )
         except Exception as exc:
             # Keep the key bound to this terminal attempt; a retry must never
@@ -378,24 +367,20 @@ async def analyze_timeseries(
             "The source release has changed. Start a new attempt.",
         )
 
-    precision = provenance.precision
-    payload = _with_normalized_ranges(payload, precision)
-    base_data = record.base_series.model_dump()
-
-    # Slicing a stored series that doesn't cover the range would silently drop
-    # timesteps.
-    if not _covers(base_data["timesteps"], payload.time_range, release, precision):
+    # Smoothing and reference intervals can use timesteps outside the output range.
+    if tuple(record.base_series.timesteps) != release.axis.keys():
         raise JobContractError(
             410,
             "EXTRACTION_INCOMPATIBLE",
-            "The extraction doesn't cover the time range. Start a new attempt.",
+            "The stored timesteps do not match the release axis. Start a new attempt.",
         )
+    payload = _with_normalized_ranges(payload, provenance.precision)
     _check_windows(payload, release)
 
     try:
         return await analyze_bounded(
             payload,
-            base_data,
+            record.base_series.model_dump(),
             record.result.model_dump(),
             request.app.state.analysis_limiter,
         )
