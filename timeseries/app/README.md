@@ -207,28 +207,28 @@ The API serves temporal datasets only; it refuses a pinned static raster
 
 ### Redis credentials for staging and production
 
-Before deploying, provision a different Redis password on each application
-host. Compose expects a file at `/etc/skope-api/redis-password`. To create it
-on a host with a local Docker daemon:
+Before deploying, initialize a distinct Redis password on each application host
+from the `skope-api` checkout:
 
 ```bash
-sudo install -d -m 0700 /etc/skope-api
-sudo sh -ec '
-    set -C
-    umask 077
-    openssl rand -hex 32 > /etc/skope-api/redis-password
-    chmod 0444 /etc/skope-api/redis-password
-'
+make init-redis-secret
 ```
 
-The directory restricts host access, and the file permissions let the
-unprivileged API user read the file when Docker mounts it. The creation
-command refuses to overwrite an existing password. The file must contain the
-64 lowercase hex digits and trailing newline emitted by `openssl rand -hex 32`.
-To use another location,
-export `SKOPE_REDIS_PASSWORD_FILE` with an absolute path outside the checkout.
-Use Docker Compose 2.24.4 or later for the network override. Local development
-and `make test` use the existing password-free configuration.
+The target uses sudo when needed. It generates the password locally and reports
+whether the secret was created or already existed. Repeating the target leaves
+a valid existing secret intact. A malformed file or unsafe permissions cause an
+error so the operator can investigate without losing the existing value.
+By default the file is `/etc/skope-api/redis-password`. Its parent is restricted
+to its owner (`0700`) and the file is `0444` so the unprivileged API user can read
+the Docker-mounted secret. The file contains 64 lowercase hex digits and a
+trailing newline.
+
+For a custom location, export `SKOPE_REDIS_PASSWORD_FILE` as an absolute path
+outside the checkout before initializing, and use the same setting to deploy.
+If the path already lives in a Compose `.env`, export that value before running
+the initializer. Use a private, root-owned parent directory. Use Docker Compose
+2.24.4 or later for the network override. Local development and `make test` use
+the existing password-free configuration.
 
 The deploy target validates the file as the API runtime user. When Redis is
 reachable and requires authentication, a fresh API container checks the
@@ -259,10 +259,24 @@ Keep submissions paused through deployment. Clients polling status may need
 to retry transient 5xx responses while the containers are replaced. Then
 resume submissions and run a small extraction to verify the rollout.
 
-For rotation, stop the selected environment after jobs finish with
-`make down ENVIRONMENT=staging` or `make down ENVIRONMENT=prod`, replace the
-file, and deploy again. The deploy should reject a password change against
-still-running Redis. Both containers load their credentials at startup.
+For rotation, keep submissions paused and wait for the drain. On the application
+host, remove the selected Compose stack and rotate the secret:
+
+```bash
+make down ENVIRONMENT=prod
+make rotate-redis-secret ENVIRONMENT=prod
+make deploy-production DEPLOY_IMAGES=/path/to/bundle/images-prod.json
+```
+
+For staging, use `ENVIRONMENT=staging`, `make deploy-staging`, and
+`images-staging.json`. Use the same Compose project name and secret setting for
+all steps. Rotation requires a local Docker socket and refuses to proceed
+while the selected project's API or Redis containers exist, including stopped
+containers. It atomically replaces the secret used by the selected Compose
+configuration. Redeploy the reviewed image bundle to recreate both services
+with the new secret and check authentication before resuming submissions.
+Run the rotation and deployment steps one at a time. If deployment fails,
+leave submissions paused and retry the approved deploy with the new secret.
 
 ## Deploy
 

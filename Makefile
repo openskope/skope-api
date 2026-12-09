@@ -33,7 +33,7 @@ TEST_COMPOSE = SKOPE_RELEASE_ROOT=$(CURDIR)/timeseries/app/tests/registry/data \
 	-f deploy/compose/base.yml \
 	-f deploy/compose/dev.yml
 
-.PHONY: help check-environment check-verification-mode check-deploy-source check-release-pin check-redis-secret verify-redis-auth verify-releases prepare prepare-release prepare-deploy config build deploy \
+.PHONY: help check-environment check-verification-mode check-deploy-source check-release-pin init-redis-secret rotate-redis-secret check-redis-secret verify-redis-auth verify-releases prepare prepare-release prepare-deploy config build deploy \
 	deploy-dev deploy-staging deploy-production down restart logs ps release release-fetch release-pin \
 	test test-api test-ingest test-runtime scan-runtime-images export-runtime-images maintenance-candidate
 
@@ -106,8 +106,32 @@ prepare-deploy: prepare check-deploy-source
 
 REDIS_PREFLIGHT = $(COMPOSE) run --rm --no-deps --pull never server python -m app.store.redis_preflight
 
+# Run the file writer on the application host; keep Docker operations as the
+# invoking operator so Compose uses their normal context and project name.
+REDIS_SECRET_WRITER = $(if $(filter 0,$(SKOPE_OPERATOR_UID)),,sudo --) python3 scripts/redis-secret.py
+
+init-redis-secret: ##- Initialize a local Redis secret if one does not already exist
+	@$(REDIS_SECRET_WRITER) init "$${SKOPE_REDIS_PASSWORD_FILE:-/etc/skope-api/redis-password}"
+
+rotate-redis-secret: check-environment ##- Rotate the host-local Redis secret after making the stack inactive
+	@set -e; \
+	case "$(ENVIRONMENT)" in staging|prod) ;; *) echo 'Set ENVIRONMENT=staging or ENVIRONMENT=prod to rotate Redis.' >&2; exit 2;; esac; \
+	if [ -z "$$DOCKER_CONTEXT" ] && [ -n "$$DOCKER_HOST" ]; then \
+		endpoint=$$DOCKER_HOST; \
+	else \
+		endpoint=$$(docker context inspect --format '{{.Endpoints.docker.Host}}'); \
+	fi; \
+	case "$$endpoint" in unix://*) ;; *) echo 'Rotate Redis on the application host with a local Docker socket.' >&2; exit 2;; esac; \
+	containers=$$($(COMPOSE) ps --all --quiet server redis); \
+	if [ -n "$$containers" ]; then \
+		echo 'Drain extraction jobs and run make down ENVIRONMENT=$(ENVIRONMENT) before rotating Redis.' >&2; exit 2; \
+	fi; \
+	secret_file=$$($(COMPOSE) config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"]["redis_password"]["file"])'); \
+	$(REDIS_SECRET_WRITER) rotate "$$secret_file"
+
 check-redis-secret:
-	$(REDIS_PREFLIGHT)
+	@$(REDIS_PREFLIGHT) || { status=$$?; \
+		echo 'If the Redis secret is missing, run make init-redis-secret on the application host.' >&2; exit "$$status"; }
 	@running=$$($(COMPOSE) ps --status running --quiet redis) || exit; \
 	if [ -n "$$running" ]; then \
 		reply=$$($(COMPOSE) exec -T redis timeout 5 redis-cli --raw ping 2>&1); \
