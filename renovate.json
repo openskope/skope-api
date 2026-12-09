@@ -2,5 +2,56 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "timezone": "America/Phoenix",
+  "schedule": ["* 0-5 * * 1"],
+  "packageRules": [
+    {
+      "matchDatasources": ["pypi"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["timeseries/app/pyproject.toml"],
+      "matchDepTypes": ["project.dependencies"],
+      "matchUpdateTypes": ["patch"],
+      "matchCurrentVersion": ">=1.0.0",
+      "groupName": "API Python runtime patches"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["timeseries/app/pyproject.toml"],
+      "matchDepTypes": ["dependency-groups"],
+      "matchPackageNames": ["gunicorn", "httptools", "uvloop"],
+      "matchUpdateTypes": ["patch"],
+      "matchCurrentVersion": ">=1.0.0",
+      "groupName": "API Python runtime patches"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["timeseries/app/pyproject.toml"],
+      "matchDepTypes": ["dependency-groups"],
+      "matchPackageNames": ["black", "ipython", "pytest", "pytest-asyncio"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": ">=1.0.0",
+      "groupName": "API Python development dependencies"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["timeseries/ingest/pyproject.toml"],
+      "matchDepTypes": ["project.dependencies"],
+      "matchUpdateTypes": ["patch"],
+      "matchCurrentVersion": ">=1.0.0",
+      "groupName": "Ingest Python runtime patches"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["timeseries/ingest/pyproject.toml"],
+      "matchDepTypes": ["dependency-groups"],
+      "matchPackageNames": ["black", "pytest"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": ">=1.0.0",
+      "groupName": "Ingest Python development dependencies"
+    }
   ]
 }
