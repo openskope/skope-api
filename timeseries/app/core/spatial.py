@@ -7,7 +7,7 @@ import numpy as np
 import rasterio.windows
 import shapely
 from affine import Affine
-from pyproj import CRS, Transformer
+from pyproj import CRS, Geod, Transformer
 from rasterio.features import geometry_mask
 from rasterio.windows import Window
 from shapely.geometry import GeometryCollection, MultiPolygon, Point, Polygon, box
@@ -174,12 +174,7 @@ def calculate_spatial_coverage(
 
     crs = CRS.from_string(dataset_crs)
     if crs.is_geographic:
-        # GeoJSON's edges, like the grid's, are straight in longitude and
-        # latitude. Geodesics between vertices 0.1° apart follow them to ~1e-7.
-        area, _ = crs.get_geod().geometry_area_perimeter(
-            shapely.segmentize(polygons, 0.1)
-        )
-        total_area = abs(area)
+        total_area = _lonlat_area(polygons, crs.get_geod())
     else:
         x_axis, y_axis = crs.axis_info[:2]
         square_metres_per_unit_area = (
@@ -188,3 +183,43 @@ def calculate_spatial_coverage(
         total_area = polygons.area * square_metres_per_unit_area
 
     return mask, n_cells, total_area
+
+
+# Gauss-Legendre nodes and weights on [-1, 1]. Eight reach rounding error even
+# on an edge that is 120° wide and climbs from the equator to 80°N.
+_NODES, _WEIGHTS = np.polynomial.legendre.leggauss(8)
+
+
+def _lonlat_area(polygons: BaseGeometry, geod: Geod) -> float:
+    """The area in square metres of polygons whose edges, like GeoJSON's and
+    the grid's, are straight in longitude and latitude, not geodesics.
+
+    The shoelace formula on the ellipsoid: each edge adds the strip between it
+    and the equator, signed by its direction, so only the inside is left. A
+    strip is the edge's span in longitude times the average, along the edge,
+    of the area between the equator and each latitude per radian of longitude.
+    Latitude changes steadily along the edge, and the average comes from the
+    Gauss-Legendre nodes. The work grows with the vertices, not edge lengths.
+    """
+    e = math.sqrt(geod.es)
+
+    def area_from_equator(phi: np.ndarray) -> np.ndarray:
+        # Snyder's q(phi) times a^2 / 2, per radian of longitude.
+        sin_phi = np.sin(phi)
+        if e == 0:
+            return geod.a**2 * sin_phi
+        q = (1 - e**2) * (
+            sin_phi / (1 - (e * sin_phi) ** 2) + np.arctanh(e * sin_phi) / e
+        )
+        return geod.a**2 / 2 * q
+
+    def ring_area(ring: BaseGeometry) -> float:
+        lon, lat = np.radians(shapely.get_coordinates(ring)).T
+        middle, half = (lat[1:] + lat[:-1]) / 2, (lat[1:] - lat[:-1]) / 2
+        along = area_from_equator(middle[:, None] + half[:, None] * _NODES)
+        return abs(float(np.diff(lon) @ (along @ _WEIGHTS) / 2))
+
+    return sum(
+        ring_area(polygon.exterior) - sum(ring_area(ring) for ring in polygon.interiors)
+        for polygon in shapely.get_parts(polygons)
+    )

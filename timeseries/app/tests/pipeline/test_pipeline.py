@@ -482,7 +482,7 @@ def test_extract_accepts_narrow_parts_split_at_dateline(dateline_pipeline_client
     one_cell = _straight_edged_ring_area(
         Geod(ellps="WGS84"), shapely_box(179, 0, 180, 1).exterior.coords
     )
-    assert result["area"] == pytest.approx(2 * abs(one_cell), rel=1e-6)
+    assert result["area"] == pytest.approx(2 * abs(one_cell), rel=1e-9)
 
 
 def test_extract_enforces_clipped_window_limit_before_reservation(window_limit_client):
@@ -565,7 +565,7 @@ def test_extract_reads_the_part_of_an_area_on_the_dataset(pipeline_client, monke
     overlap, _ = Geod(ellps="WGS84").geometry_area_perimeter(
         segmentize(shapely_box(-119.6, 41.0, -118.0, 42.0), 1e-4)
     )
-    assert result["area"] == pytest.approx(abs(overlap), rel=1e-6)
+    assert result["area"] == pytest.approx(abs(overlap), rel=1e-9)
 
 
 def _straight_edged_ring_area(geod, ring):
@@ -606,7 +606,7 @@ def test_extract_original_chaco_feature_collection(
             hole_areas = [_straight_edged_ring_area(geod, ring) for ring in holes]
             expected_area += abs(shell_area) - sum(map(abs, hole_areas))
     # Allow floating-point accumulation differences between the ring sums.
-    assert result["area"] == pytest.approx(expected_area, rel=1e-6)
+    assert result["area"] == pytest.approx(expected_area, rel=1e-9)
 
 
 # ---------------------------------------------------------------------------
