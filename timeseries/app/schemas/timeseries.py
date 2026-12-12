@@ -287,8 +287,7 @@ class TimeseriesRequest(SeriesOptionsRequest):
     @field_validator("selected_area")
     @classmethod
     def selected_area_must_be_bounded(cls, value):
-        value.validate_coordinates()
-        value.validate_complexity(
+        value.validate_coordinates(
             max_shapes=settings.max_geometry_shapes,
             max_coordinates=settings.max_geometry_coordinates,
         )

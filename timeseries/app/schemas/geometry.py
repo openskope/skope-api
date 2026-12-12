@@ -1,17 +1,12 @@
-import logging
 import math
 from typing import Annotated, Union
 
 from pydantic import ConfigDict, Field
 from geojson_pydantic import Feature, FeatureCollection, MultiPolygon, Point, Polygon
-from shapely import geometry as geom, get_num_coordinates, get_parts
+from shapely import geometry as geom, get_parts
 from shapely.validation import explain_validity
 
-from app.config import get_settings
 from app.exceptions import SelectedAreaPolygonIsNotValid
-
-logger = logging.getLogger(__name__)
-settings = get_settings()
 
 # The geometries a selected area may hold, bare or in a Feature: the ones the
 # app draws and imports. The `type` tag picks the model, so a wrong shape gets
@@ -19,6 +14,27 @@ settings = get_settings()
 AreaGeometry = Annotated[
     Union[Point, Polygon, MultiPolygon], Field(discriminator="type")
 ]
+
+
+def _position_groups(geometry):
+    """Yield a point as a singleton, or each polygon ring as stored in GeoJSON."""
+    if geometry.type == "Point":
+        yield (geometry.coordinates,)
+        return
+
+    polygons = (
+        geometry.coordinates
+        if geometry.type == "MultiPolygon"
+        else (geometry.coordinates,)
+    )
+    if not polygons:
+        raise ValueError("Each polygon of the selected area needs at least one ring.")
+    for rings in polygons:
+        if not rings:
+            raise ValueError(
+                "Each polygon of the selected area needs at least one ring."
+            )
+        yield from rings
 
 
 class SkopeGeometry:
@@ -32,46 +48,37 @@ class SkopeGeometry:
         """Converts the GeoJSON Pydantic model into a list of Shapely geometries."""
         return [geom.shape(geometry) for geometry in self.geometries]
 
-    def validate_coordinates(self) -> None:
-        """Raise unless every polygon has a ring and every position is a finite
-        longitude and latitude. Checked before any shape is built: a polygon
-        without rings, or a NaN or infinite coordinate, would break it."""
-        for geometry in self.geometries:
-            if geometry.type == "Point":
-                positions = [geometry.coordinates]
-            else:
-                polygons = (
-                    geometry.coordinates
-                    if geometry.type == "MultiPolygon"
-                    else [geometry.coordinates]
-                )
-                if not polygons or not all(polygons):
-                    raise ValueError(
-                        "Each polygon of the selected area needs at least one ring."
-                    )
-                positions = [p for rings in polygons for ring in rings for p in ring]
-            for position in positions:
-                if not all(math.isfinite(value) for value in position) or not (
-                    -180 <= position[0] <= 180 and -90 <= position[1] <= 90
-                ):
-                    raise ValueError(
-                        "Selected area coordinates must be finite, with longitude "
-                        "-180 to 180 and latitude -90 to 90."
-                    )
-
-    def validate_complexity(self, max_shapes: int, max_coordinates: int) -> None:
-        shapes = self.shapes
-        if len(shapes) > max_shapes:
+    def validate_coordinates(self, max_shapes: int, max_coordinates: int) -> None:
+        """Check the request limits and positions before constructing Shapely shapes."""
+        geometries = self.geometries
+        if len(geometries) > max_shapes:
             raise ValueError(
-                f"Selected area has {len(shapes)} shapes; maximum is {max_shapes}."
+                f"Selected area has {len(geometries)} shapes; maximum is {max_shapes}."
             )
 
-        coordinate_count = sum(get_num_coordinates(shape) for shape in shapes)
-        if coordinate_count > max_coordinates:
-            raise ValueError(
-                "Selected area has "
-                f"{coordinate_count} coordinates; maximum is {max_coordinates}."
-            )
+        count = 0
+        for geometry in geometries:
+            for positions in _position_groups(geometry):
+                count += len(positions)
+                if count > max_coordinates:
+                    raise ValueError(
+                        f"Selected area exceeds the maximum of {max_coordinates} coordinates."
+                    )
+                if not positions:
+                    raise ValueError("A polygon ring cannot be empty.")
+                dimensions = len(positions[0])
+                for position in positions:
+                    if len(position) != dimensions:
+                        raise ValueError(
+                            "Positions within a ring must have the same dimension."
+                        )
+                    if not all(math.isfinite(value) for value in position) or not (
+                        -180 <= position[0] <= 180 and -90 <= position[1] <= 90
+                    ):
+                        raise ValueError(
+                            "Selected area coordinates must be finite, with longitude "
+                            "-180 to 180 and latitude -90 to 90."
+                        )
 
     def validate_polygons(self) -> None:
         """Raise if a polygon in the area is invalid. Each polygon of a
