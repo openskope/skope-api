@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
-from pyproj import Geod
-from shapely import contains_xy
-from shapely.geometry import MultiPolygon, Point, box, mapping, shape
+from pyproj import Geod, Transformer
+import shapely
+from shapely import contains_xy, segmentize
+from shapely.ops import unary_union
+from shapely.geometry import MultiPolygon, Point, Polygon, box, mapping, shape
 
 from app.core.spatial import calculate_spatial_coverage, resolve_spatial_window
 from app.exceptions import SelectedAreaOutOfBoundsError
@@ -64,8 +66,11 @@ def _select(shapes, grid=GRID, grid_shape=GRID_SHAPE):
     return selection.window, mask, n_cells, area
 
 
-def _geodesic_area(shape):
-    area, _ = Geod(ellps="WGS84").geometry_area_perimeter(shape)
+def _geodesic_area(shape, step=1e-4):
+    """The area with edges straight in longitude and latitude: the geodesic
+    area once the edges are short enough to follow them (1e-4°: to ~1e-13,
+    1e-3°: to ~1e-11)."""
+    area, _ = Geod(ellps="WGS84").geometry_area_perimeter(segmentize(shape, step))
     return abs(area)
 
 
@@ -234,7 +239,77 @@ def test_polygon_contacts_leave_a_valid_selection_unchanged(combine_parts):
     assert window == expected_window
     np.testing.assert_array_equal(mask, expected_mask)
     assert n_cells == expected_count
-    assert area == expected_area
+    assert area == pytest.approx(expected_area, rel=1e-12)  # ring order may differ
+
+
+@pytest.mark.parametrize(
+    "second",
+    [box(3.0, 1.0, 5.0, 3.0), box(2.0, 2.0, 4.0, 4.0)],
+    ids=["edge", "overlap"],
+)
+def test_multipolygon_parts_may_share_an_edge_or_overlap(second):
+    # Valid part by part, not as a whole: the parts are merged before the clip,
+    # so they select the same cells and area as the same parts in Features.
+    parts = [box(1.0, 1.0, 3.0, 3.0), second]
+
+    window, mask, n_cells, area = _select([MultiPolygon(parts)])
+    expected = _select(parts)
+
+    assert window == expected[0]
+    np.testing.assert_array_equal(mask, expected[1])
+    assert n_cells == expected[2]
+    assert area == pytest.approx(expected[3], rel=1e-12)
+    assert area == pytest.approx(_geodesic_area(unary_union(parts)), rel=1e-9)
+
+
+def test_the_area_does_not_depend_on_where_the_vertices_fall():
+    # The same square, with extra vertices on two of its edges.
+    square = box(1.0, 1.0, 4.0, 4.0)
+    split = Polygon([(1, 1), (2.37, 1), (4, 1), (4, 2.9), (4, 4), (1, 4)])
+
+    assert _select([split])[3] == pytest.approx(_select([square])[3], rel=1e-12)
+    assert _select([square])[3] == pytest.approx(_geodesic_area(square), rel=1e-9)
+
+
+def _comb(teeth, west, east, south, north):
+    """A spine on the west with `teeth` long east-west teeth: few vertices,
+    long edges along parallels."""
+    edges = np.linspace(south, north, 2 * teeth)
+    ring = [(west - 1, south)]
+    for bottom, top in zip(edges[::2], edges[1::2]):
+        ring += [(west, bottom), (east, bottom), (east, top), (west, top)]
+    return Polygon(ring + [(west - 1, north)])
+
+
+def _equal_area(shape):
+    """The area of a shape whose edges run along meridians and parallels:
+    they stay straight on a cylindrical equal-area projection of WGS84."""
+    to_cylinder = Transformer.from_crs("EPSG:4326", "EPSG:6933", always_xy=True)
+    return shapely.transform(shape, to_cylinder.transform, interleaved=False).area
+
+
+# Half-degree cells spanning x -170 .. -50 and y 0 .. 85: a coarse grid lets a
+# small window hold edges thousands of kilometres long.
+COARSE = [0.5, 0.0, -170.0, 0.0, -0.5, 85.0]
+COARSE_SHAPE = (170, 240)
+
+
+COMB = _comb(2_500, west=-165, east=-55, south=15, north=70)
+SLANTED = Polygon([(-170, 0), (-50, 80), (-50, 0)])
+
+
+@pytest.mark.parametrize(
+    "area, expected",
+    [
+        (COMB, _equal_area(COMB)),
+        (SLANTED, _geodesic_area(SLANTED, step=1e-3)),
+    ],
+    ids=["10k-vertex-comb", "slanted-to-80N"],
+)
+def test_the_area_of_long_edges_on_a_coarse_grid(area, expected):
+    # The area's work grows with the vertices, not the edges' length: the comb's
+    # 10,003 vertices would be 5.5 million at one per 0.1°.
+    assert _select([area], COARSE, COARSE_SHAPE)[3] == pytest.approx(expected, rel=1e-9)
 
 
 def test_a_point_off_the_grid_is_dropped_beside_an_area_on_it():

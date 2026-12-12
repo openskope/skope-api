@@ -188,7 +188,11 @@ class TimeseriesResponse(BaseModel):
         description="Area of the selected area overlapping the dataset, in square meters",
     )
     n_cells: int = Field(
-        ..., description="Number of dataset cells the selected area selects"
+        ...,
+        description=(
+            "Number of dataset cells the selected area selects, including cells"
+            " without data; a timestep's value skips the cells without data in it"
+        ),
     )
     summary_stats: list[SummaryStat]
     series: list[Series]
@@ -283,7 +287,7 @@ class TimeseriesRequest(SeriesOptionsRequest):
     @field_validator("selected_area")
     @classmethod
     def selected_area_must_be_bounded(cls, value):
-        value.validate_complexity(
+        value.validate_coordinates(
             max_shapes=settings.max_geometry_shapes,
             max_coordinates=settings.max_geometry_coordinates,
         )
