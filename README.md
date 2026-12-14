@@ -4,9 +4,9 @@
 [![skope-api build](https://github.com/openskope/skope-api/actions/workflows/test.yml/badge.svg)](https://github.com/openskope/skope-api/actions/workflows/test.yml)
 
 Backend services for SKOPE: dataset metadata, map tiles, and time series
-extracted from SKOPE datasets. See https://api.openskope.org/docs for API
-details and examples. The [skopeui](https://github.com/openskope/skopeui) app
-is its client.
+extracted from SKOPE datasets. Use the [live API reference](https://api.openskope.org/docs)
+or run the [extraction quickstart](docs/extraction-quickstart.md). The
+[skopeui](https://github.com/openskope/skopeui) app is its client.
 
 The repository has two parts, each with its own guide:
 

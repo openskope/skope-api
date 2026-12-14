@@ -182,6 +182,8 @@ def test_extract_limits_request_body_bytes(pipeline_client, offset, status):
     )
 
     assert response.status_code == status
+    if status == 413:
+        assert response.headers["content-type"].startswith("text/plain")
 
 
 async def test_extract_rejects_oversized_content_length_before_reading(pipeline_client):
@@ -1322,15 +1324,44 @@ def test_retry_after_is_visible_to_browser_clients(pipeline_client, job_store):
 
 def test_openapi_declares_submission_analysis_and_structured_errors(pipeline_client):
     paths = pipeline_client.app.openapi()["paths"]
+    extraction = paths[EXTRACT_URL]["post"]["responses"]
     assert paths[EXTRACT_URL]["post"]["responses"]["202"]["content"][
         "application/json"
     ]["schema"]["$ref"].endswith("/ExtractionAcceptedResponse")
     assert paths[ANALYZE_URL]["post"]["responses"]["200"]["content"][
         "application/json"
     ]["schema"]["$ref"].endswith("/TimeseriesResponse")
-    assert paths[EXTRACT_URL]["post"]["responses"]["409"]["content"][
-        "application/json"
-    ]["schema"]["$ref"].endswith("/JobErrorResponse")
+    assert extraction["409"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/JobErrorResponse"
+    )
+    assert extraction["404"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/HTTPErrorResponse"
+    )
+    assert extraction["422"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/RequestValidationResponse"
+    )
+    assert set(extraction["413"]["content"]) == {"text/plain"}
+    assert "Retry-After" in extraction["503"]["headers"]
+
+
+def test_openapi_describes_tile_images_and_expired_templates(pipeline_client):
+    paths = pipeline_client.app.openapi()["paths"]
+    versioned = paths["/tiles/{revision}/{timestep}/{z}/{x}/{y}"]["get"]["responses"]
+    by_variable = paths["/tiles/{dataset_id}/{variable_id}/{timestep}/{z}/{x}/{y}"][
+        "get"
+    ]["responses"]
+
+    for responses in (versioned, by_variable):
+        assert set(responses["200"]["content"]) == {"image/png", "image/jpeg"}
+        assert all(
+            response["schema"] == {"type": "string", "format": "binary"}
+            for response in responses["200"]["content"].values()
+        )
+        assert "404" in responses and "502" in responses
+
+    assert versioned["410"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/HTTPErrorResponse"
+    )
 
 
 def test_extract_requires_an_idempotency_key_before_accepting_work(pipeline_client):

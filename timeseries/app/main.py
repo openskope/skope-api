@@ -109,7 +109,21 @@ async def lifespan(app: FastAPI):
         await job_store.close()
 
 
-app = FastAPI(title="SKOPE API Services", lifespan=lifespan)
+app = FastAPI(
+    title="SKOPE API Services",
+    version="0.1.0",
+    description="""
+1. Find a dataset, variable, and time range in `GET /metadata`.
+2. Submit `POST /timeseries/extract` with a new `Idempotency-Key`.
+3. Poll `GET /timeseries/status/{job_id}` using the ID from the `202` response.
+4. After `SUCCESS`, pass that ID as `extraction_id` to `POST /timeseries/analyze`.
+
+[Run the Python extraction example](https://github.com/openskope/skope-api/blob/main/docs/extraction-quickstart.md)
+
+The Swagger heading shows the API document version. Use `GET /version` for the running build and environment. Use `GET /metadata` for the metadata schema version and dataset release IDs.
+""".strip(),
+    lifespan=lifespan,
+)
 app.add_middleware(
     RequestBodyLimitMiddleware, max_body_size=settings.max_request_body_size
 )

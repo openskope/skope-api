@@ -265,6 +265,25 @@ class SeriesOptionsRequest(BaseModel):
 
 
 class TimeseriesRequest(SeriesOptionsRequest):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "dataset_id": "paleocar_v3",
+                "variable_id": "ppt_annual",
+                "selected_area": {
+                    "type": "Point",
+                    "coordinates": [-107.971802, 36.048799],
+                },
+                "zonal_statistic": "mean",
+                "transform": {"type": "NoTransform"},
+                "requested_series_options": [
+                    {"name": "raw", "smoother": {"type": "NoSmoother"}}
+                ],
+                "time_range": {"gte": "1100", "lte": "1200"},
+            }
+        }
+    )
+
     dataset_id: str = Field(..., pattern=r"^[\w-]+$", description="Dataset ID")
     variable_id: str = Field(..., pattern=r"^[\w-]+$", description="Variable ID")
     selected_area: Annotated[
