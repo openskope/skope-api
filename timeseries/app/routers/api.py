@@ -55,6 +55,58 @@ settings = get_settings()
 router = APIRouter()
 
 
+class HTTPErrorResponse(BaseModel):
+    detail: str
+
+
+class ValidationIssue(BaseModel):
+    loc: list[str | int]
+    msg: str
+    type: str
+
+
+class RequestValidationResponse(BaseModel):
+    detail: str | list[ValidationIssue]
+
+
+_INVALID_REQUEST = {
+    "model": RequestValidationResponse,
+    "description": "Invalid parameter or request field, or a selection the API cannot serve.",
+}
+_REQUEST_TOO_LARGE = {
+    "description": "The request body exceeds the API size limit.",
+    "content": {"text/plain": {"schema": {"type": "string"}}},
+}
+_COORDINATION_UNAVAILABLE = {
+    "model": JobErrorResponse,
+    "description": "The service cannot access the shared extraction job store.",
+    "headers": {
+        "Retry-After": {
+            "description": "Seconds to wait when the service advises a retry.",
+            "schema": {"type": "integer"},
+        }
+    },
+}
+_TILE_RESPONSES = {
+    200: {
+        "description": "Raster tile image.",
+        "content": {
+            media_type: {"schema": {"type": "string", "format": "binary"}}
+            for media_type in ("image/png", "image/jpeg")
+        },
+    },
+    404: {
+        "model": HTTPErrorResponse,
+        "description": "Dataset, variable, or timestep does not exist.",
+    },
+    422: _INVALID_REQUEST,
+    502: {
+        "model": HTTPErrorResponse,
+        "description": "Tile server unavailable or failed.",
+    },
+}
+
+
 def _normalized(time_range: TimeRange | None, precision: str) -> TimeRange | None:
     """Bring a request's range to the dataset's precision (PROTO-009: 422 if it can't be)."""
     if time_range is None:
@@ -113,25 +165,33 @@ class BuildInfo(BaseModel):
 
 @router.get("/version", response_model=BuildInfo)
 async def get_build_info():
-    """Public deployment identity for support reports; no host or storage details."""
+    """Return the running software build ID and deployment environment."""
     return BuildInfo(build_id=settings.skope_build_id, environment=settings.environment)
 
 
 # Metadata
 @router.get("/metadata", response_model=MetadataResponse)
 async def get_global_index(request: Request):
-    """Every served dataset with its display settings, schema 1.1.0 (PROTO-001).
-
-    Built once at startup from the pinned releases and the display files.
-    """
+    """Find dataset and variable IDs, time axes, release identities, and tile URLs."""
     return request.app.state.metadata
 
 
 # Tile streaming
-@router.get("/tiles/{revision}/{timestep}/{z}/{x}/{y}")
+@router.get(
+    "/tiles/{revision}/{timestep}/{z}/{x}/{y}",
+    response_class=StreamingResponse,
+    responses={
+        **_TILE_RESPONSES,
+        410: {
+            "model": HTTPErrorResponse,
+            "description": "Tile template expired. Refresh `/metadata` for the current URL.",
+        },
+    },
+)
 async def get_revision_tile(
     request: Request, revision: str, timestep: str, z: int, x: int, y: int
 ) -> StreamingResponse:
+    """Fetch a tile using a variable's `tile_url_template` from `/metadata`."""
     variable = request.app.state.tile_variables.get(tile_template(revision))
     if variable is None:
         raise HTTPException(
@@ -142,7 +202,11 @@ async def get_revision_tile(
     return await get_map_tile(request, *variable, timestep, z, x, y)
 
 
-@router.get("/tiles/{dataset_id}/{variable_id}/{timestep}/{z}/{x}/{y}")
+@router.get(
+    "/tiles/{dataset_id}/{variable_id}/{timestep}/{z}/{x}/{y}",
+    response_class=StreamingResponse,
+    responses=_TILE_RESPONSES,
+)
 async def get_map_tile(
     request: Request,
     dataset_id: str = Path(...),
@@ -200,7 +264,30 @@ async def get_map_tile(
     "/timeseries/extract",
     status_code=202,
     response_model=ExtractionAcceptedResponse,
-    responses={code: {"model": JobErrorResponse} for code in (400, 409, 410, 503)},
+    responses={
+        400: {
+            "model": JobErrorResponse,
+            "description": "One source identity header is missing.",
+        },
+        404: {
+            "model": HTTPErrorResponse,
+            "description": "Dataset or variable does not exist.",
+        },
+        409: {
+            "model": JobErrorResponse,
+            "description": "Idempotency conflict or source release changed.",
+        },
+        410: {
+            "model": JobErrorResponse,
+            "description": "The previously accepted result has expired.",
+        },
+        413: _REQUEST_TOO_LARGE,
+        422: _INVALID_REQUEST,
+        503: {
+            **_COORDINATION_UNAVAILABLE,
+            "description": "Service at capacity, job store unavailable, or job scheduling failed.",
+        },
+    },
 )
 async def create_timeseries_job(
     request: Request,
@@ -213,12 +300,28 @@ async def create_timeseries_job(
         min_length=1,
         max_length=128,
         pattern=r"^[A-Za-z0-9_-]+$",
+        description="Generate a new key for each attempt. Reuse it with the same request on retry.",
     ),
-    release_id: str | None = Header(None, alias="X-Skope-Release-Id", max_length=128),
+    release_id: str | None = Header(
+        None,
+        alias="X-Skope-Release-Id",
+        max_length=128,
+        description="Dataset release ID from `/metadata`. Supply both source headers or neither.",
+    ),
     declaration_digest: str | None = Header(
-        None, alias="X-Skope-Declaration-Digest", max_length=128
+        None,
+        alias="X-Skope-Declaration-Digest",
+        max_length=128,
+        description="Declaration digest from `/metadata` for the supplied dataset release ID.",
     ),
 ):
+    """Accept a new extraction or recover an existing attempt with the same key.
+
+    When acceptance is uncertain, retry with the same key, body, and source
+    headers. Poll `/timeseries/status/{job_id}` using the ID in the `202` response.
+    Results expire 24 hours after acceptance and can be lost sooner if the
+    transient job store loses its data.
+    """
     if (release_id is None) != (declaration_digest is None):
         raise JobContractError(
             400,
@@ -326,13 +429,35 @@ async def create_timeseries_job(
 @router.post(
     "/timeseries/analyze",
     response_model=TimeseriesResponse,
-    responses={code: {"model": JobErrorResponse} for code in (404, 409, 410, 503, 504)},
+    responses={
+        404: {"model": JobErrorResponse, "description": "Extraction ID not found."},
+        409: {
+            "model": JobErrorResponse,
+            "description": "Extraction is running or did not succeed.",
+        },
+        410: {
+            "model": JobErrorResponse,
+            "description": "Extraction expired or is incompatible with the current source.",
+        },
+        413: _REQUEST_TOO_LARGE,
+        422: _INVALID_REQUEST,
+        503: _COORDINATION_UNAVAILABLE,
+        504: {
+            "model": JobErrorResponse,
+            "description": "Analysis exceeded its processing deadline.",
+        },
+    },
 )
 async def analyze_timeseries(
     request: Request,
     payload: TimeseriesAnalyzeRequest,
     store: JobStore = Depends(get_job_store),
 ):
+    """Analyze the stored time series from a successful extraction.
+
+    Use the extraction's `job_id` as `extraction_id`. This request can change
+    the time range, transform, or smoother without starting a new extraction.
+    """
     extraction = await RecoverableJobs(store).get(payload.extraction_id)
     if extraction.get("status") != JobStatus.success:
         raise JobContractError(
@@ -393,9 +518,18 @@ async def analyze_timeseries(
     "/timeseries/status/{job_id}",
     response_model=JobStatusResponse,
     response_model_exclude_unset=True,
-    responses={code: {"model": JobErrorResponse} for code in (404, 410, 503)},
+    responses={
+        404: {"model": JobErrorResponse, "description": "Extraction ID not found."},
+        410: {"model": JobErrorResponse, "description": "Extraction result expired."},
+        503: _COORDINATION_UNAVAILABLE,
+    },
 )
 async def get_job_status(
     job_id: str = Path(...), store: JobStore = Depends(get_job_store)
 ):
+    """Poll a job by ID until it reaches `SUCCESS`, `FAILED`, or `TIMED_OUT`.
+
+    `SUCCESS` includes the result. Failure or timeout includes a message and
+    error code when available. `PENDING` and `PROCESSING` are still in progress.
+    """
     return await RecoverableJobs(store).get(job_id)
