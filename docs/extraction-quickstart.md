@@ -2,6 +2,8 @@
 
 Run this example to extract annual precipitation near Chaco for 1900–1902, then select 1901–1902 from the stored result. It uses Python 3’s standard library and calls production by default. To use staging, set `SKOPE_API_URL` to `https://staging-api.openskope.org`.
 
+To plot the results and export them with the dataset release details, use the [Jupyter or Marimo notebook](notebooks/README.md).
+
 ```bash
 python3 - <<'PY'
 import json
