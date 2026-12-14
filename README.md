@@ -1,6 +1,6 @@
 # skope-api
 
-[![DOI](https://zenodo.org/badge/338436138.svg)](https://zenodo.org/badge/latestdoi/338436138)
+[![DOI](https://zenodo.org/badge/github/338436138.svg)](https://doi.org/10.5281/zenodo.6522961) 
 [![skope-api build](https://github.com/openskope/skope-api/actions/workflows/test.yml/badge.svg)](https://github.com/openskope/skope-api/actions/workflows/test.yml)
 
 Backend services for SKOPE: dataset metadata, map tiles, and time series
@@ -32,6 +32,14 @@ Both live under `timeseries/`, which, despite its name, holds the whole API
 Decisions are in [`.agents/decisions/`](.agents/decisions/), and the rules both
 parts follow are in the [dataset release](docs/specs/dataset-release-v1.md) and
 [release consumption](docs/specs/release-consumption-v1.md) specifications.
+
+## December 2026 release
+
+[SKOPE API v2026.12](https://github.com/openskope/skope-api/releases/tag/v2026.12)
+passed QA in staging and production with
+[SKOPE UI v2026.12](https://github.com/openskope/skopeui/releases/tag/v2026.12).
+See the [v2026.12 user guide](https://www.openskope.org/users-guide/v2026.12/)
+and the [API citation metadata](CITATION.cff).
 
 ## Development
 

@@ -19,6 +19,33 @@ Run `make test` for the isolated pytest suite. Render Compose changes for `dev`,
 
 Deploy only through `make deploy-dev`, `make deploy-staging`, or `make deploy-production`. Do not restore `./configure`, `config.mk`, or generated root Compose files.
 
+## Coordinated SKOPE releases
+
+Follow the [shared release sequence](https://github.com/openskope/openskope.github.io/blob/main/AGENTS.md#coordinated-skope-releases) and use its release record.
+
+- Before merging the candidate, update the API's `CITATION.cff` with the
+  agreed version, publication date, and GitHub release URL. Preserve existing
+  authors and include Manuela Vanegas Ferro (`0000-0002-9165-0783`). Validate
+  against the CFF schema. Use an API concept DOI or a verified API version DOI.
+  Give the UI maintainer the exact API commit to pin and flag any breaking
+  API or dataset metadata changes before staging.
+- Select a successful, scanned runtime bundle from default-branch CI for the
+  merged API commit, and record its run, attempt, image IDs, and staging and
+  production dataset release IDs. Verify any new dataset pins in full. Use the
+  environment-specific selectors from that same bundle for staging and
+  production through `DEPLOY_IMAGES`. Follow the
+  [deployment runbook](timeseries/app/README.md#deploy) and retain the previous
+  known-good bundle, commit, and dataset pins for rollback.
+- Verify the paired UI/API in staging before production promotion. Use the
+  public API `/version` and the UI footer to verify the intended SHAs in both
+  environments. Check health, metadata, a representative tile, and a small
+  extraction through submission and polling. For incompatible changes, plan
+  the deployment as one cutover and roll back the pair if either fails.
+- Give the release owner the verified production API SHA and dataset release
+  identities for the release notes. Keep the software tag distinct from the
+  immutable dataset release IDs. Tag the recorded SHA after production
+  verification, release sign-off, and publication authorization.
+
 ## Git And Decisions
 
 - Use Conventional Commit messages and keep commits logically scoped. Treat the diff as the record of what changed; commit bodies should capture why and any non-obvious decisions.
