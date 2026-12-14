@@ -120,6 +120,8 @@ def plot_precipitation(extraction_result, analysis_result, unit):
     )
     axis.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
     axis.legend()
+    # Let the notebook display the figure explicitly.
+    plt.close(figure)
     return figure
 
 
@@ -145,6 +147,13 @@ def summarize_periods(extraction_result, analysis_result, unit):
             lines.append(
                 f"| {label} | {points[0][0]}–{points[-1][0]} | {len(values)} | {average} |"
             )
+    lines.extend(
+        [
+            "",
+            "The default windows span 30, 51, and 20 years. These means are "
+            "descriptive comparisons for one reconstructed grid cell.",
+        ]
+    )
     return "\n".join(lines)
 
 

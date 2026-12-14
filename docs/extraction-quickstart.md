@@ -83,7 +83,7 @@ To extract another time series, check the dataset’s `time` in `/metadata`. Ent
 
 ## Retry an extraction
 
-Save the `Idempotency-Key`, request body, and any source headers before submitting. If the response is lost, retry with the same values to recover the job. If `503` includes `Retry-After`, wait that many seconds before retrying. Supply both source headers or omit both.
+The example stops on HTTP errors. For a client that retries, save the `Idempotency-Key`, request body, and any source headers before submitting. If the response is lost, retry with the same values to recover the job. If `503` includes `Retry-After`, wait that many seconds before retrying. Supply both source headers or omit both.
 
 A changed request with the same key returns `409 IDEMPOTENCY_CONFLICT`. Results expire 24 hours after acceptance. If the job store loses its data, results can disappear sooner. For `410 RESULT_EXPIRED`, submit a new request with a fresh key. [Extraction lifecycle and error codes](specs/recoverable-extraction-jobs-v1.md)
 
