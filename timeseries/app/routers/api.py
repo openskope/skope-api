@@ -71,7 +71,7 @@ class RequestValidationResponse(BaseModel):
 
 _INVALID_REQUEST = {
     "model": RequestValidationResponse,
-    "description": "Invalid parameter or request field, or a selection the API cannot serve.",
+    "description": "Invalid input or unsupported selection.",
 }
 _REQUEST_TOO_LARGE = {
     "description": "The request body exceeds the API size limit.",
@@ -102,7 +102,7 @@ _TILE_RESPONSES = {
     422: _INVALID_REQUEST,
     502: {
         "model": HTTPErrorResponse,
-        "description": "Tile server unavailable or failed.",
+        "description": "The tile server could not return an image.",
     },
 }
 
@@ -300,27 +300,26 @@ async def create_timeseries_job(
         min_length=1,
         max_length=128,
         pattern=r"^[A-Za-z0-9_-]+$",
-        description="Generate a new key for each attempt. Reuse it with the same request on retry.",
+        description="Use a new key for each extraction. Keep the key and request unchanged on retry.",
     ),
     release_id: str | None = Header(
         None,
         alias="X-Skope-Release-Id",
         max_length=128,
-        description="Dataset release ID from `/metadata`. Supply both source headers or neither.",
+        description="Dataset `release_id` from `/metadata`. Send both source headers together.",
     ),
     declaration_digest: str | None = Header(
         None,
         alias="X-Skope-Declaration-Digest",
         max_length=128,
-        description="Declaration digest from `/metadata` for the supplied dataset release ID.",
+        description="Dataset `declaration_digest` from `/metadata`.",
     ),
 ):
-    """Accept a new extraction or recover an existing attempt with the same key.
+    """Start an extraction or recover a previous submission.
 
-    When acceptance is uncertain, retry with the same key, body, and source
-    headers. Poll `/timeseries/status/{job_id}` using the ID in the `202` response.
-    Results expire 24 hours after acceptance and can be lost sooner if the
-    transient job store loses its data.
+    If the response is lost, retry with the same key, body, and source headers.
+    Poll `/timeseries/status/{job_id}` using the ID from the `202` response.
+    Results expire 24 hours after acceptance.
     """
     if (release_id is None) != (declaration_digest is None):
         raise JobContractError(
@@ -453,10 +452,10 @@ async def analyze_timeseries(
     payload: TimeseriesAnalyzeRequest,
     store: JobStore = Depends(get_job_store),
 ):
-    """Analyze the stored time series from a successful extraction.
+    """Analyze a successful extraction without reading the rasters again.
 
-    Use the extraction's `job_id` as `extraction_id`. This request can change
-    the time range, transform, or smoother without starting a new extraction.
+    Pass the `job_id` as `extraction_id` to change the time range, transform,
+    or smoother.
     """
     extraction = await RecoverableJobs(store).get(payload.extraction_id)
     if extraction.get("status") != JobStatus.success:
@@ -529,7 +528,7 @@ async def get_job_status(
 ):
     """Poll a job by ID until it reaches `SUCCESS`, `FAILED`, or `TIMED_OUT`.
 
-    `SUCCESS` includes the result. Failure or timeout includes a message and
-    error code when available. `PENDING` and `PROCESSING` are still in progress.
+    `SUCCESS` includes the result. Failure and timeout responses include error
+    details when available.
     """
     return await RecoverableJobs(store).get(job_id)

@@ -113,26 +113,14 @@ app = FastAPI(
     title="SKOPE API Services",
     version="0.1.0",
     description="""
-Discover datasets, request raster tiles, and extract or analyze time series.
-
-### Extract a time series
-
 1. Find a dataset, variable, and time range in `GET /metadata`.
-2. Send `POST /timeseries/extract` with an `Idempotency-Key` for this attempt.
-   The `202` response includes a `job_id`.
-3. Poll `GET /timeseries/status/{job_id}` for the result. After `SUCCESS`,
-   pass the same ID as `extraction_id` to `POST /timeseries/analyze` to change
-   analysis options without reading the rasters again.
+2. Submit `POST /timeseries/extract` with a new `Idempotency-Key`.
+3. Poll `GET /timeseries/status/{job_id}` using the ID from the `202` response.
+4. After `SUCCESS`, pass that ID as `extraction_id` to `POST /timeseries/analyze`.
 
-[Run the extraction quickstart](https://github.com/openskope/skope-api/blob/main/docs/extraction-quickstart.md).
+[Run the Python extraction example](https://github.com/openskope/skope-api/blob/main/docs/extraction-quickstart.md)
 
-### Versions
-
-The version next to the Swagger title is the API document version.
-`GET /version` identifies the running software build and environment. The
-software is published under [CalVer release tags](https://github.com/openskope/skope-api/releases).
-`GET /metadata` reports its response format as `schema_version` and identifies
-each dataset release separately.
+The Swagger heading shows the API document version. Use `GET /version` for the running build and environment. Use `GET /metadata` for the metadata schema version and dataset release IDs.
 """.strip(),
     lifespan=lifespan,
 )

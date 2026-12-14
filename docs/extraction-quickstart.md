@@ -1,11 +1,6 @@
 # Extract a time series with the SKOPE API
 
-This Python 3 example retrieves three annual precipitation values from PaleoCAR
-V3 for a point near Chaco, then narrows the result to two years with the analysis
-endpoint. It uses the standard library and defaults to the public production API.
-Set `SKOPE_API_URL=https://staging-api.openskope.org` to run it against staging.
-For other selections, check the dataset's `time` in `/metadata` and use
-longitude, latitude order for GeoJSON coordinates.
+Run this example to extract annual precipitation near Chaco for 1900–1902, then select 1901–1902 from the stored result. It uses Python 3’s standard library and calls production by default. To use staging, set `SKOPE_API_URL` to `https://staging-api.openskope.org`.
 
 ```bash
 python3 - <<'PY'
@@ -20,21 +15,20 @@ base = os.environ.get("SKOPE_API_URL", "https://api.openskope.org").rstrip("/")
 
 
 def request(path, payload=None, headers=None):
-    headers = {"Accept": "application/json", **(headers or {})}
-    data = None
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(payload).encode()
+    data = json.dumps(payload).encode() if payload is not None else None
+    headers = {"Content-Type": "application/json", **(headers or {})}
     try:
-        with urlopen(Request(base + path, data=data, headers=headers), timeout=30) as response:
+        with urlopen(Request(base + path, data, headers), timeout=30) as response:
             return json.load(response)
     except HTTPError as error:
-        raise SystemExit(f"{path} returned HTTP {error.code}: {error.read().decode()}") from error
+        detail = error.read().decode()
+        raise SystemExit(f"{path} returned HTTP {error.code}: {detail}") from error
 
 
-metadata = request("/metadata")
-dataset = next((d for d in metadata["datasets"] if d["id"] == "paleocar_v3"), None)
-if dataset is None or not any(v["id"] == "ppt_annual" for v in dataset["variables"]):
+# Find the dataset and variable in metadata.
+datasets = {dataset["id"]: dataset for dataset in request("/metadata")["datasets"]}
+dataset = datasets.get("paleocar_v3")
+if not dataset or "ppt_annual" not in {v["id"] for v in dataset["variables"]}:
     raise SystemExit("This API does not serve PaleoCAR V3 annual precipitation.")
 
 options = {
@@ -42,6 +36,7 @@ options = {
     "transform": {"type": "NoTransform"},
     "requested_series_options": [{"name": "raw", "smoother": {"type": "NoSmoother"}}],
 }
+# Submit the extraction with a fresh key and the dataset release identity.
 accepted = request(
     "/timeseries/extract",
     {
@@ -57,19 +52,23 @@ accepted = request(
         "X-Skope-Declaration-Digest": dataset["declaration_digest"],
     },
 )
+# Poll until the extraction finishes.
 job_id = accepted["job_id"]
+status_url = f"/timeseries/status/{job_id}"
 deadline = time.monotonic() + 60
 while time.monotonic() < deadline:
-    job = request(f"/timeseries/status/{job_id}")
-    if job["status"] == "SUCCESS":
-        print("Extraction:", job["result"]["series"][0]["values"])
+    job = request(status_url)
+    if job["status"] not in {"PENDING", "PROCESSING"}:
         break
-    if job["status"] in {"FAILED", "TIMED_OUT"}:
-        raise SystemExit(f"Extraction {job_id}: {job['status']} {job.get('error', '')}")
     time.sleep(1)
 else:
-    raise SystemExit(f"Still waiting for extraction {job_id}. Poll its status URL again.")
+    raise SystemExit(f"Still waiting. Poll {base + status_url} again.")
 
+if job["status"] != "SUCCESS":
+    raise SystemExit(f"Extraction {job_id}: {job['status']} {job.get('error', '')}")
+print("Extraction:", job["result"]["series"][0]["values"])
+
+# Analyze the stored result using the extraction's job ID.
 analysis = request(
     "/timeseries/analyze",
     {**options, "extraction_id": job_id, "time_range": {"gte": "1901", "lte": "1902"}},
@@ -78,25 +77,19 @@ print("Analysis:", analysis["series"][0]["values"])
 PY
 ```
 
-## Recover an extraction attempt
+To extract another time series, check the dataset’s `time` in `/metadata`. Enter GeoJSON coordinates in longitude, latitude order.
 
-The example submits one extraction each time you run it. In a client that retries
-requests, save the key, body, and source headers before submitting. If acceptance
-is uncertain, reuse all three to recover the same job. For `503` responses with a
-`Retry-After` header, wait the indicated number of seconds. A key reused with a
-different request produces `409 IDEMPOTENCY_CONFLICT`. Both source identity
-headers are optional and must be sent together when used.
+## Retry an extraction
 
-Results expire 24 hours after acceptance, and loss of the transient job store
-can remove them sooner. A `410 RESULT_EXPIRED` requires a new extraction attempt
-with a fresh key. Use the structured error code to decide how to recover. See
-the [extraction lifecycle and error codes](specs/recoverable-extraction-jobs-v1.md).
+Save the `Idempotency-Key`, request body, and any source headers before submitting. If the response is lost, retry with the same values to recover the job. If `503` includes `Retry-After`, wait that many seconds before retrying. Supply both source headers or omit both.
 
-## Identify the API and dataset release
+A changed request with the same key returns `409 IDEMPOTENCY_CONFLICT`. Results expire 24 hours after acceptance. If the job store loses its data, results can disappear sooner. For `410 RESULT_EXPIRED`, submit a new request with a fresh key. [Extraction lifecycle and error codes](specs/recoverable-extraction-jobs-v1.md)
+
+## Find version information
 
 | Value | Where to find it |
 | --- | --- |
-| API document version | `/openapi.json` under `info.version`, also shown by [Swagger](https://api.openskope.org/docs) |
-| Running software build and environment | `/version`. Match the reported build to a [tagged software release](https://github.com/openskope/skope-api/releases) when applicable. |
+| API document version | `info.version` in `/openapi.json` and the [Swagger heading](https://api.openskope.org/docs) |
+| Running build and environment | `/version` |
 | Dataset metadata format | `/metadata` under `schema_version` |
 | Dataset release identity | Each dataset in `/metadata`, under `release_id` and `declaration_digest` |
