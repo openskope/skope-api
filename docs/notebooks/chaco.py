@@ -6,6 +6,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from statistics import mean
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -59,7 +60,7 @@ def submit_chaco(api_url=API_URL):
         "dataset_id": DATASET_ID,
         "variable_id": VARIABLE_ID,
         "selected_area": {"type": "Point", "coordinates": [-107.971802, 36.048799]},
-        "time_range": {"gte": "1900", "lte": "1902"},
+        "time_range": {"gte": "1100", "lte": "1200"},
     }
     headers = {
         "Idempotency-Key": uuid4().hex,
@@ -84,7 +85,7 @@ def wait_for_result(extraction):
     raise TimeoutError(f"Still waiting. Poll {extraction.api_url + path} again.")
 
 
-def analyze_range(extraction, start="1901", end="1902"):
+def analyze_range(extraction, start="1130", end="1180"):
     payload = {
         **OPTIONS,
         "extraction_id": extraction.job_id,
@@ -95,27 +96,56 @@ def analyze_range(extraction, start="1901", end="1902"):
 
 def plot_precipitation(extraction_result, analysis_result, unit):
     from matplotlib import pyplot as plt
+    from matplotlib.ticker import MaxNLocator
 
     extracted = extraction_result["series"][0]
     analyzed = analysis_result["series"][0]
     years = [int(year) for year in extracted["timesteps"]]
+    first, last = (int(analyzed["timesteps"][i]) for i in (0, -1))
 
     figure, axis = plt.subplots(figsize=(7, 3.5), layout="constrained")
-    axis.plot(years, extracted["values"], "o-", label="Extracted series")
-    axis.plot(
-        [int(year) for year in analyzed["timesteps"]],
-        analyzed["values"],
-        marker="o",
-        linestyle="none",
-        markerfacecolor="none",
-        markersize=11,
-        label="Analyzed range",
+    axis.axvspan(
+        first - 0.5,
+        last + 0.5,
+        color="#b85c23",
+        alpha=0.18,
+        label=f"Analyzed years ({first}–{last})",
     )
-    axis.set(title="Precipitation near Chaco", xlabel="Year")
-    axis.set_ylabel(f"Annual precipitation ({unit})")
-    axis.set_xticks(years)
+    axis.plot(years, extracted["values"], color="#245383", label="PaleoCAR V3")
+    axis.set(
+        title="Reconstructed precipitation near Chaco",
+        xlabel="Year (CE)",
+        ylabel=f"Annual precipitation ({unit})",
+        xlim=(years[0], years[-1]),
+    )
+    axis.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
     axis.legend()
     return figure
+
+
+def summarize_periods(extraction_result, analysis_result, unit):
+    """Compare mean precipitation before, within, and after the analyzed years."""
+    extracted = extraction_result["series"][0]
+    analyzed = analysis_result["series"][0]
+    annual = list(zip(extracted["timesteps"], extracted["values"], strict=True))
+    first, last = analyzed["timesteps"][0], analyzed["timesteps"][-1]
+    periods = (
+        ("Before", [(year, value) for year, value in annual if year < first]),
+        ("Analyzed", list(zip(analyzed["timesteps"], analyzed["values"], strict=True))),
+        ("After", [(year, value) for year, value in annual if year > last]),
+    )
+    lines = [
+        f"| Period | Years (CE) | Years with data | Mean annual precipitation ({unit}) |",
+        "| --- | --- | ---: | ---: |",
+    ]
+    for label, points in periods:
+        if points:
+            values = [value for _, value in points if value is not None]
+            average = f"{mean(values):.1f}" if values else "Missing"
+            lines.append(
+                f"| {label} | {points[0][0]}–{points[-1][0]} | {len(values)} | {average} |"
+            )
+    return "\n".join(lines)
 
 
 def export_csv(extraction, extraction_result, analysis_payload, analysis_result):

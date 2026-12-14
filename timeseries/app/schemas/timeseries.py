@@ -279,7 +279,7 @@ class TimeseriesRequest(SeriesOptionsRequest):
                 "requested_series_options": [
                     {"name": "raw", "smoother": {"type": "NoSmoother"}}
                 ],
-                "time_range": {"gte": "1900", "lte": "1902"},
+                "time_range": {"gte": "1100", "lte": "1200"},
             }
         }
     )

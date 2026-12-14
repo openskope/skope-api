@@ -13,6 +13,7 @@ def _():
         export_csv,
         plot_precipitation,
         submit_chaco,
+        summarize_periods,
         wait_for_result,
     )
 
@@ -22,6 +23,7 @@ def _():
         mo,
         plot_precipitation,
         submit_chaco,
+        summarize_periods,
         wait_for_result,
     )
 
@@ -31,8 +33,9 @@ def _(mo):
     mo.md("""
     # Extract and plot precipitation near Chaco
 
-    Extract PaleoCAR V3 annual precipitation for 1900–1902. Reuse the same job to
-    select 1901–1902, then download both series and their provenance.
+    Extract PaleoCAR V3 annual precipitation for 1100–1200 CE. Compare the
+    documented 1130–1180 CE drought interval with the years around it, then
+    download both series and their provenance.
     """)
 
 
@@ -53,9 +56,16 @@ def run_chaco(mo, run_extraction, submit_chaco, wait_for_result):
 
 
 @app.cell
-def analyze_chaco(analyze_range, extracted, extraction, plot_precipitation):
-    analysis_request, analyzed = analyze_range(extraction, start="1901", end="1902")
-    plot_precipitation(extracted, analyzed, extraction.unit)
+def analyze_chaco(
+    analyze_range, extracted, extraction, mo, plot_precipitation, summarize_periods
+):
+    analysis_request, analyzed = analyze_range(extraction)
+    mo.vstack(
+        [
+            plot_precipitation(extracted, analyzed, extraction.unit),
+            mo.md(summarize_periods(extracted, analyzed, extraction.unit)),
+        ]
+    )
     return analysis_request, analyzed
 
 

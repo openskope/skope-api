@@ -1,8 +1,8 @@
 # Extract a time series with the SKOPE API
 
-Run this example to extract annual precipitation near Chaco for 1900–1902, then select 1901–1902 from the stored result. It uses Python 3’s standard library and calls production by default. To use staging, set `SKOPE_API_URL` to `https://staging-api.openskope.org`.
+Extract reconstructed annual precipitation near Chaco for 1100–1200 CE, then select the documented drought interval, 1130–1180 CE, from the stored result. The wider window shows how the dry period compares with the years around it. [Chaco Canyon climate history](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0258369)
 
-To plot the results and export them with the dataset release details, use the [Jupyter or Marimo notebook](notebooks/README.md).
+The example uses Python 3’s standard library and calls production by default. To use staging, set `SKOPE_API_URL` to `https://staging-api.openskope.org`. To plot, compare, and export the results, use the [Jupyter or Marimo notebook](notebooks/README.md).
 
 ```bash
 python3 - <<'PY'
@@ -46,7 +46,7 @@ accepted = request(
         "dataset_id": dataset["id"],
         "variable_id": "ppt_annual",
         "selected_area": {"type": "Point", "coordinates": [-107.971802, 36.048799]},
-        "time_range": {"gte": "1900", "lte": "1902"},
+        "time_range": {"gte": "1100", "lte": "1200"},
     },
     {
         "Idempotency-Key": uuid4().hex,
@@ -68,14 +68,14 @@ else:
 
 if job["status"] != "SUCCESS":
     raise SystemExit(f"Extraction {job_id}: {job['status']} {job.get('error', '')}")
-print("Extraction:", job["result"]["series"][0]["values"])
+print("Extracted years:", len(job["result"]["series"][0]["timesteps"]))
 
 # Analyze the stored result using the extraction's job ID.
 analysis = request(
     "/timeseries/analyze",
-    {**options, "extraction_id": job_id, "time_range": {"gte": "1901", "lte": "1902"}},
+    {**options, "extraction_id": job_id, "time_range": {"gte": "1130", "lte": "1180"}},
 )
-print("Analysis:", analysis["series"][0]["values"])
+print("Years in the drought window:", len(analysis["series"][0]["timesteps"]))
 PY
 ```
 

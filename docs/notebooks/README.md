@@ -1,6 +1,8 @@
 # Plot and export precipitation near Chaco
 
-Both notebooks extract PaleoCAR V3 annual precipitation for 1900–1902 and use the same job to analyze 1901–1902. They plot both series and export one CSV with the values, units, request parameters, and the dataset release ID and digest returned by the API.
+Use PaleoCAR V3 to compare annual precipitation near Chaco before, during, and after the documented 1130–1180 CE drought. Both notebooks extract 1100–1200 CE from one grid cell, then reuse the job to analyze 1130–1180 CE. They plot the annual values and compare the means for the three periods. [Chaco Canyon climate history](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0258369)
+
+The record represents reconstructed precipitation at one location. Individual years vary across all three periods. The CSV includes the values, units, request parameters, and dataset release ID and digest returned by the API.
 
 Run either example from `docs/notebooks/` using [uv](https://docs.astral.sh/uv/getting-started/installation/). Keep the notebook beside [`chaco.py`](chaco.py), which handles the API requests and CSV export.
 
