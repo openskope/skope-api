@@ -2,6 +2,8 @@
 
 Extract reconstructed annual precipitation near Chaco for 1100–1200 CE, then select the documented drought interval, 1130–1180 CE, from the stored result. The wider window shows how the dry period compares with the years around it. [Chaco Canyon climate history](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0258369)
 
+## Run the Python example
+
 The example uses Python 3’s standard library and calls production by default. To use staging, set `SKOPE_API_URL` to `https://staging-api.openskope.org`. To plot, compare, and export the results, use the [Jupyter or Marimo notebook](notebooks/README.md).
 
 ```bash
@@ -80,6 +82,31 @@ PY
 ```
 
 To extract another time series, check the dataset’s `time` in `/metadata`. Enter GeoJSON coordinates in longitude, latitude order.
+
+## Run the example with a coding agent
+
+Paste this prompt into a coding agent that can run Python and make HTTP requests. Edit the point or years to use your own study area and time window.
+
+```text
+Use Python 3 to extract and analyze reconstructed annual precipitation near Chaco.
+Use SKOPE_API_URL if it is set, otherwise use https://api.openskope.org.
+
+1. Read /openapi.json for the request and response schemas. Check /metadata to
+   confirm that paleocar_v3 serves ppt_annual and covers the requested years.
+2. Submit one POST to /timeseries/extract for the GeoJSON Point
+   [-107.971802, 36.048799] (longitude, latitude), using the inclusive years
+   1100 through 1200 CE. Request the mean, with no transform or smoothing.
+   Send a fresh Idempotency-Key and set X-Skope-Release-Id and
+   X-Skope-Declaration-Digest from that dataset's metadata. If the submission
+   response is lost, reuse the same request body and headers when retrying.
+3. Poll GET /timeseries/status/{job_id} about once a second for up to one minute.
+   If the job fails or is still running at the deadline, report the job ID and
+   last status, along with any API error, and stop.
+4. After SUCCESS, POST to /timeseries/analyze using the job ID as extraction_id.
+   Keep the same series options and select the inclusive years 1130 through 1180 CE.
+5. Report the number of timesteps returned for each window and the dataset
+   release ID. Include the Python code you ran so I can reproduce the result.
+```
 
 ## Retry an extraction
 
