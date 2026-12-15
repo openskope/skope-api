@@ -41,6 +41,10 @@ passed QA in staging and production with
 See the [v2026.12 user guide](https://www.openskope.org/users-guide/v2026.12/)
 and the [API citation metadata](CITATION.cff).
 
+Set the API release version in `CITATION.cff` before building the release images.
+The images include that file and use its `version` for `/openapi.json` and the
+Swagger heading.
+
 ## Development
 
 Build and run the API, Redis, and TiTiler locally:

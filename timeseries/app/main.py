@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 
 from app.core.job_control import JobContractError
 from app.telemetry import RequestTimingMiddleware, log_event
-from app.config import get_settings
+from app.config import get_api_release_version, get_settings
 from app.exceptions import TimeseriesValidationError
 from app.registry.compose import (
     Refusal,
@@ -111,7 +111,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="SKOPE API Services",
-    version="0.1.0",
+    version=get_api_release_version(),
     description="""
 1. Find a dataset, variable, and time range in `GET /metadata`.
 2. Submit `POST /timeseries/extract` with a new `Idempotency-Key`.
@@ -120,7 +120,9 @@ app = FastAPI(
 
 [Run the Python extraction example](https://github.com/openskope/skope-api/blob/main/docs/extraction-quickstart.md)
 
-The Swagger heading shows the API document version. Use `GET /version` for the running build and environment. Use `GET /metadata` for the metadata schema version and dataset release IDs.
+The Swagger heading shows the SKOPE API release version.
+Use `GET /version` for the running build and environment.
+Use `GET /metadata` for the metadata schema version and dataset release IDs.
 """.strip(),
     lifespan=lifespan,
 )

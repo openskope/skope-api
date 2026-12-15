@@ -36,6 +36,7 @@ COPY deploy/display /code/config/display
 ARG SKOPE_BUILD_ID=development
 ENV SKOPE_BUILD_ID="${SKOPE_BUILD_ID}"
 
+COPY --chmod=644 CITATION.cff /code/CITATION.cff
 COPY timeseries/app /code/app
 
 # Run unprivileged, as the same uid as TiTiler, so both read releases the same

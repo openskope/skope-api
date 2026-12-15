@@ -15,6 +15,15 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def get_api_release_version() -> str:
+    with Path("CITATION.cff").open(encoding="utf-8") as citation_file:
+        citation = yaml.safe_load(citation_file)
+    version = citation.get("version") if isinstance(citation, dict) else None
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("CITATION.cff must declare the SKOPE API release version")
+    return version
+
+
 class Settings(BaseSettings):
     allowed_origins: list[str] = Field(default_factory=lambda: ["*"])
     environment: str = "dev"

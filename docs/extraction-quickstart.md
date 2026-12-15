@@ -118,7 +118,7 @@ A changed request with the same key returns `409 IDEMPOTENCY_CONFLICT`. Results 
 
 | Value | Where to find it |
 | --- | --- |
-| API document version | `info.version` in `/openapi.json` and the [Swagger heading](https://api.openskope.org/docs) |
+| SKOPE API release version | `info.version` in `/openapi.json` and the [Swagger heading](https://api.openskope.org/docs) |
 | Running build and environment | `/version` |
 | Dataset metadata format | `/metadata` under `schema_version` |
 | Dataset release identity | Each dataset in `/metadata`, under `release_id` and `declaration_digest` |
