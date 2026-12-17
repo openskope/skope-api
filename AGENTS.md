@@ -19,6 +19,22 @@ Run `make test` for the isolated pytest suite. Render Compose changes for `dev`,
 
 Deploy only through `make deploy-dev`, `make deploy-staging`, or `make deploy-production`. Do not restore `./configure`, `config.mk`, or generated root Compose files.
 
+### Production release standard
+
+Keep production configuration in the repository. Apply the same release
+standard to configuration changes and code changes. Review and merge the change
+to the default branch, select the tested and scanned CI runtime bundle for that
+commit, and verify the staging image from that bundle on staging. Obtain explicit
+approval for that specific production deployment before deploying the matching
+production image through the [deployment runbook](timeseries/app/README.md#deploy).
+
+### Temporary staging tests
+
+Use temporary runtime overrides only for staging tests. Record the override
+values and test results. Restore the previous settings when the experiment
+ends, or commit the intended staging settings and deploy a CI-built staging
+image before retiring the override.
+
 ## Coordinated SKOPE releases
 
 Follow the [shared release sequence](https://github.com/openskope/openskope.github.io/blob/main/AGENTS.md#coordinated-skope-releases) and use its release record.
