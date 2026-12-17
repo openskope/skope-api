@@ -43,7 +43,7 @@ abstract: >
   
   The initial prototype of the SKOPE application was developed with contributions from Adam Brin, Johnathan Rush, Sarah Oas, Jeffrey Terstriep, Xingchen Hong, and Shaowen Wang.
 repository-code: 'https://github.com/openskope/skope-api'
-repository-artifact: 'https://github.com/openskope/skope-api/releases/tag/v2026.12'
+repository-artifact: 'https://github.com/openskope/skope-api/releases/tag/v2026.12.1'
 url: 'https://www.openskope.org'
 repository: 'https://github.com/openskope/skope-api'
 keywords:
@@ -54,5 +54,5 @@ keywords:
   - lbda
   - srtm
 license: MIT
-version: v2026.12
-date-released: '2026-12-12'
+version: v2026.12.1
+date-released: '2026-12-16'
