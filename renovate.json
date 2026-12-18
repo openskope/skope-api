@@ -5,6 +5,9 @@
   ],
   "timezone": "America/Phoenix",
   "schedule": ["* 0-5 * * 1"],
+  "vulnerabilityAlerts": {
+    "enabled": true
+  },
   "packageRules": [
     {
       "matchDatasources": ["pypi"],
@@ -17,6 +20,14 @@
       "matchUpdateTypes": ["patch"],
       "matchCurrentVersion": ">=1.0.0",
       "groupName": "API Python runtime patches"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchFileNames": ["timeseries/app/pyproject.toml"],
+      "matchDepTypes": ["project.dependencies"],
+      "matchPackageNames": ["affine", "rasterio", "shapely", "pyproj", "numpy", "pandas"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "API scientific libraries"
     },
     {
       "matchManagers": ["pep621"],
@@ -52,6 +63,22 @@
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": ">=1.0.0",
       "groupName": "Ingest Python development dependencies"
+    },
+    {
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["deploy/Dockerfile", "deploy/Dockerfile.redis"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["python", "redis"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "API runtime base images"
+    },
+    {
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["deploy/Dockerfile.ingest"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/osgeo/gdal", "ghcr.io/astral-sh/uv"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "Ingest release toolchain images"
     }
   ]
 }
