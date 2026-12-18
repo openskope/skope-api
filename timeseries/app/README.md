@@ -480,14 +480,14 @@ run at 06:00 America/Phoenix prepares a candidate automatically; an operator
 promotes it through staging and production during that week's maintenance
 window. A passing build alone does not patch the running services.
 
-1. **Review dependency updates.** Dependabot proposes API package, base image,
-   and GitHub Actions updates weekly. Scientific libraries and the release
-   toolchain are grouped separately for review. Ingest dependency updates are
-   proposed monthly. Review and merge appropriate updates before selecting the
-   candidate commit. Major upgrades and changes to scientific encoding or
-   numerical behavior need their own review. Enable Dependabot alerts and
-   security updates in the repository settings to track vulnerabilities
-   independently of version-update PRs.
+1. **Review dependency updates.** Renovate proposes API and ingest package,
+   base image, and GitHub Actions updates in the Monday 00:00–06:00
+   America/Phoenix window. Scientific libraries and release-toolchain images
+   have their own update groups. Review and merge appropriate updates before
+   selecting the candidate commit. Major upgrades and changes to scientific
+   encoding or numerical behavior need their own review. Keep GitHub's
+   Dependabot alerts enabled so Renovate can propose supported security fixes
+   outside the weekly window. See the [dependency bot settings and alert procedure](https://github.com/openskope/openskope.github.io/blob/main/docs/dependency-upgrades.md#automated-checks-and-security-alerts).
 
    The API declares dependency constraints and groups in `pyproject.toml`.
    Commit `uv.lock` for the exact versions. The Docker build checks the lock
